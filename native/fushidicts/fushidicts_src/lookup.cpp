@@ -163,23 +163,27 @@ std::vector<LookupResult> Lookup::lookup(const std::string& lookup_string, int m
       auto merge_terms = [&](std::vector<TermResult>& terms, const std::string& query_text,
                              const std::vector<TransformGroup>& trace, bool follow) {
         for (auto& term : terms) {
-          std::erase_if(term.glossaries, [&](const GlossaryEntry& g) {
-            if (!redirect_check_needed(g)) return false;
-            auto redirects = fushi::redirect_glossary::parse(
-                DictionaryQuery::decompress_glossary(g.compressed_data, g.compressed_size, g.zstd_dict));
-            if (!redirects) return false;
-            if (follow) {
-              for (auto& redirect : *redirects) {
-                if (redirect.form_of == term.expression) continue;
-                std::vector<TransformGroup> chained = trace;
-                for (auto& rule : redirect.rules) {
-                  chained.push_back(TransformGroup{.name = std::move(rule), .description = {}});
+          // 分词 / 匹配长度探测不需要跟随重定向：跳过 glossary 的 zstd 解压，
+          // 否则每条候选都要解压释义，逐句索引会把单核打满（真机 ANR 主因）。
+          if (options.follow_redirects) {
+            std::erase_if(term.glossaries, [&](const GlossaryEntry& g) {
+              if (!redirect_check_needed(g)) return false;
+              auto redirects = fushi::redirect_glossary::parse(
+                  DictionaryQuery::decompress_glossary(g.compressed_data, g.compressed_size, g.zstd_dict));
+              if (!redirects) return false;
+              if (follow) {
+                for (auto& redirect : *redirects) {
+                  if (redirect.form_of == term.expression) continue;
+                  std::vector<TransformGroup> chained = trace;
+                  for (auto& rule : redirect.rules) {
+                    chained.push_back(TransformGroup{.name = std::move(rule), .description = {}});
+                  }
+                  redirect_targets.emplace_back(std::move(redirect.form_of), std::move(chained));
                 }
-                redirect_targets.emplace_back(std::move(redirect.form_of), std::move(chained));
               }
-            }
-            return true;
-          });
+              return true;
+            });
+          }
           if (term.glossaries.empty()) continue;
 
           // deduplicate glossaries

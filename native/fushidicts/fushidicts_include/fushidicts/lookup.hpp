@@ -38,6 +38,9 @@ struct LookupOptions {
   // 候选读音命中的每个词条都跑一次回溯匹配，逐句索引整本书时能把单核打满并触发 ANR；
   // 语料分词 / 匹配长度探测通过 tokenize_options() 显式置 false。
   bool allow_mixed_orthography = true;
+  // 是否跟随词典重定向（需要解压 glossary 才能判定）。语料分词只要匹配长度与词形，
+  // 跳过这一步可省掉每条候选的 zstd 释义解压（真机后台分词占满单核的主因）。
+  bool follow_redirects = true;
 };
 
 class Lookup {

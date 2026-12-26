@@ -246,6 +246,7 @@ class TtsReadAlong extends ChangeNotifier {
   StreamSubscription<TtsSegmentEvent>? _eventsSub;
   bool _wasPlaying = false;
   bool _released = false;
+  bool _chapterBufferArmed = false;
   final TtsFailureReportGate _failureGate = TtsFailureReportGate();
 
   /// 调度因失败停下时的原因（UI 展示；用户按播放即重试）。
@@ -628,6 +629,7 @@ class TtsReadAlong extends ChangeNotifier {
     _descriptor = descriptor;
     _provider = provider;
     _scheduler = scheduler;
+    _chapterBufferArmed = false;
     _eventsSub = scheduler.events.listen(_onSegmentEvent);
     // 新调度器已经接管：旧调度器 / 旧引擎此后不再被本会话引用，无论换源成功、
     // 失败（超时 / 长度校验）还是中途会话被释放（[_release] 只释放当前的新调度器），
@@ -769,6 +771,19 @@ class TtsReadAlong extends ChangeNotifier {
         if (cues[index].endMs != audio.durationMs) {
           cues[index].endMs = audio.durationMs;
           c?.refreshCueTimings();
+        }
+        // 首句合成成功 = 起播链路已跑通；再等 1.5s 让播放器稳定，才开启后台
+        // 「当前章 + 后两章」缓冲，避免首次点朗读时几百句缓冲抢首句资源。
+        if (!_chapterBufferArmed) {
+          _chapterBufferArmed = true;
+          final TtsSynthesisScheduler scheduler = _scheduler;
+          unawaited(
+            Future<void>.delayed(const Duration(milliseconds: 1500), () {
+              if (!_released && identical(_scheduler, scheduler)) {
+                scheduler.enableChapterBuffer();
+              }
+            }),
+          );
         }
       case TtsSegmentFailed():
         // 后台预取失败（blocking 为假）不打断播放：调度器记下这句，播放器要到它时

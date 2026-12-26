@@ -389,7 +389,12 @@ class LibraryCorpusService {
     _publish();
     final Future<void> next = _serial.then((_) async {
       try {
-        if (enabled) await job();
+        // 任务之间让出 2 秒：避免「一本接一本」把 CPU 长时间占满，
+        // 给前台朗读 / 翻页 / 按钮响应留出余量（真机 ANR 主因之一）。
+        if (enabled) {
+          await Future<void>.delayed(const Duration(seconds: 2));
+          await job();
+        }
       } on Object catch (error, stack) {
         ErrorLogService.instance.log('corpus.$label', error, stack);
       } finally {
@@ -554,7 +559,7 @@ class LibraryCorpusService {
     final String bookKey = row.bookKey;
     final String title = row.title;
     final int updatedAt = DateTime.now().millisecondsSinceEpoch;
-    await _normalizer.runInBackground<void>(
+    await (await _normalizer.runInBackground<Future<void>>(
       _bookJob(
         address: address,
         extractDir: extractDir,
@@ -564,7 +569,7 @@ class LibraryCorpusService {
         normalizer: normalizer,
         updatedAt: updatedAt,
       ),
-    );
+    ));
   }
 
   Future<void> _reconcileVideos(
@@ -809,7 +814,7 @@ class LibraryCorpusService {
   };
 
   /// 一本书：后台里解析 EPUB、逐章切句 + 换算阅读器锚点、逐章取词元，整本一次写入。
-  static void Function(CorpusTermsFn) _bookJob({
+  static Future<void> Function(CorpusTermsFn) _bookJob({
     required int address,
     required String extractDir,
     required String bookKey,
@@ -817,7 +822,7 @@ class LibraryCorpusService {
     required String fingerprint,
     required String normalizer,
     required int updatedAt,
-  }) => (CorpusTermsFn terms) {
+  }) => (CorpusTermsFn terms) async {
     final List<CorpusSentence> sentences = <CorpusSentence>[];
     final BytesBuilder termBytes = BytesBuilder(copy: false);
     EpubBook? book;
@@ -836,9 +841,19 @@ class LibraryCorpusService {
       if (chapter.isEmpty) continue;
       sentences.addAll(chapter);
       // 一章一次词元 FFI：整本书一次的话词元缓冲在大书上会到几十 MB。
+      final int chapterStartMs = DateTime.now().millisecondsSinceEpoch;
       termBytes.add(
         terms(<String>[for (final CorpusSentence s in chapter) s.text]),
       );
+      // 按耗时让路（跑多久让多久，上限 400ms）：后台索引占空比压到 ≤50%，
+      // 不再把整颗 CPU 核吃满，前台朗读 / 按钮响应不再被饿死或触发 ANR。
+      final int elapsedMs =
+          DateTime.now().millisecondsSinceEpoch - chapterStartMs;
+      if (elapsedMs >= 30) {
+        await Future<void>.delayed(
+          Duration(milliseconds: elapsedMs.clamp(60, 400)),
+        );
+      }
     }
     FushiCorpusIndex.attach(address).put(
       CorpusDocument(

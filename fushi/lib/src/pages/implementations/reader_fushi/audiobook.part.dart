@@ -829,6 +829,23 @@ extension _ReaderAudiobook on _ReaderFushiPageState {
     // 时图片暂停关闭，绝不滚图，否则视口会无预兆跳到不知哪张图（用户报告症状）。
     final bool pauseEnabled =
         !_lyricsMode && controller.imagePauseSec.value > 0;
+    // 高亮去重闸门：位置流高频 tick / 窗口增删 / 播放态抖动可能让同一句在几百毫秒内
+    // 被反复通知。每次 AudiobookBridge.highlight 都要跨桥进 WebView 重建 CSS.highlights
+    // 并重排整页，每秒几十次足以把主线程打满导致输入 ANR。显式跳句 / forceReveal
+    // 放行，正常换句（间隔远大于 400ms）不受影响。
+    final int? cueKey = cue?.audioFileIndex;
+    final DateTime highlightNow = DateTime.now();
+    if (cueKey != null &&
+        cueKey == _lastHighlightedCueIndex &&
+        !forceReveal &&
+        !navigationReveal &&
+        _lastHighlightAt != null &&
+        highlightNow.difference(_lastHighlightAt!).inMilliseconds < 400) {
+      return;
+    }
+    _lastHighlightedCueIndex = cueKey;
+    _lastHighlightAt = highlightNow;
+
     // TODO-825：cue 权威驱动视口跟随时（reveal=true）AudiobookBridge.highlight 会经 JS
     // scrollToTarget 用 behavior:'smooth' 平滑滚动到当前句。这条程序化跟随滚动必须武装 B-3
     // settle 保护窗（与 恢复/缩放/换样式 三条 reanchor commit 同机制，见 eaa151581）：smooth

@@ -47,6 +47,8 @@ LookupOptions tokenize_options() {
   // 语料分词只需要匹配长度与词形，不需要混写惯用句查询增强（该通路的回溯匹配
   // 会在逐句索引全书时占满单核，真机 ANR 根因）。查词弹窗仍走默认 true。
   options.allow_mixed_orthography = false;
+  // 语料分词只要匹配长度 / 词形，不跟随重定向，省掉每条候选的 zstd 释义解压。
+  options.follow_redirects = false;
   return options;
 }
 

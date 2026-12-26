@@ -474,6 +474,8 @@ void main() {
       final TtsSynthesisScheduler s = make(count: 12, lookahead: 1);
       s.setCursor(0);
       s.setChapterBufferRange(0, 8);
+      expect(provider.calls, isEmpty, reason: '首句起播前不得启动章节缓冲');
+      s.enableChapterBuffer();
       await waitFor(() => provider.calls.length == 2);
       expect(provider.calls.toSet(), <String>{'t0', 't1'});
       // 播放位置跳到远端：缓冲在途合成不得被取消。
@@ -503,6 +505,7 @@ void main() {
       provider.failing.add('t2');
       final TtsSynthesisScheduler s = make(count: 8, lookahead: 0);
       s.setChapterBufferRange(0, 5);
+      s.enableChapterBuffer();
       await waitFor(() => provider.calls.contains('t5'));
       await settle();
       expect(File(s.audioPathOf(0)).existsSync(), isTrue);

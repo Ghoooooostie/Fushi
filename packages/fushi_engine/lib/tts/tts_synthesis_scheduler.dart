@@ -123,11 +123,16 @@ class TtsSynthesisScheduler {
   int _bufferCursor = 0;
   final Set<int> _bufferFailed = <int>{};
 
+  /// 章节缓冲的启动闸门：首句实际合成完成后才置 true。
+  /// 首次点朗读时若立刻排入「当前章 + 后两章」几百句，会与播放器首句抢在线合成
+  /// 并发与连接，表现为「第一次点语音卡很久」，极端情况触发输入超时 ANR。
+  bool _chapterBufferEnabled = false;
+
   bool _inBuffer(int index) =>
       _bufferStart != null && index >= _bufferStart! && index <= _bufferEnd;
 
   /// 设定后台缓冲区间（例如「当前章 + 后两章」）。换章时向前滑动窗口。
-  /// 已落盘的句子由 [TtsAudioCache.obtain] 直接命中，不重复请求合成引擎。
+  /// 只登记区间，等 [enableChapterBuffer] 后才真正开跑，避免抢首句起播。
   void setChapterBufferRange(int start, int end) {
     if (_disposed || _texts.isEmpty) return;
     final int s = start.clamp(0, _texts.length - 1);
@@ -137,6 +142,13 @@ class TtsSynthesisScheduler {
     _bufferEnd = e;
     _bufferCursor = s;
     _bufferFailed.clear();
+    if (_chapterBufferEnabled) _pump();
+  }
+
+  /// 起播完成后开启后台章节缓冲；并发被压到 1 路，不打断播放器预取。
+  void enableChapterBuffer() {
+    if (_disposed || _chapterBufferEnabled) return;
+    _chapterBufferEnabled = true;
     _pump();
   }
 
@@ -248,8 +260,8 @@ class TtsSynthesisScheduler {
       }
       return i;
     }
-    // 播放器窗口都满足了，再按顺序推进章节缓冲。
-    if (_bufferStart != null) {
+    // 播放器窗口都满足了，再按顺序推进章节缓冲（须已过起播闸门）。
+    if (_chapterBufferEnabled && _bufferStart != null) {
       for (int i = _bufferCursor; i <= _bufferEnd; i++) {
         if (_ready.containsKey(i) ||
             _inFlight.containsKey(i) ||
@@ -264,9 +276,28 @@ class TtsSynthesisScheduler {
     return null;
   }
 
+  bool _windowHasPending() {
+    if (_prefetchHeld) return false;
+    for (int i = _cursor; i <= _cursor + lookahead && i < _texts.length; i++) {
+      if (!_ready.containsKey(i) &&
+          !_inFlight.containsKey(i) &&
+          !_prefetchFailed.containsKey(i)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void _pump() {
     if (_disposed || _failure != null) return;
-    while (_inFlight.length < _concurrency) {
+    while (true) {
+      // 播放器窗口要句子时用满 _concurrency；一旦只剩后台章节缓冲，压到 1 路，
+      // 避免几百句缓冲占满在线合成服务、拖慢正在听的句子。
+      final bool playerWork = _demanded.isNotEmpty || _windowHasPending();
+      final int limit = (!playerWork && _chapterBufferEnabled)
+          ? 1
+          : _concurrency;
+      if (_inFlight.length >= limit) return;
       final int? index = _nextIndex();
       if (index == null) return;
       final Future<void> run = _run(index);

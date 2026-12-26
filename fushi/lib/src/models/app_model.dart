@@ -1310,13 +1310,16 @@ class AppModel with ChangeNotifier {
   PreferencesRepository? _prefsRepo;
   PreferencesRepository get prefsRepo => _prefsRepo!;
 
-  /// 查词弹窗「我库里的例句」开关（D-L2 默认开）。偏好还没装好（独立弹窗 entry point /
-  /// 测试替身没跑 initialise）时按默认值，不抛——判据放在这个 getter 自己身上，弹窗注入等
-  /// 读它的地方不各自判空。
+  /// 查词弹窗「我库里的例句」开关（默认关）。
+  /// 用户明确不需要该功能：它的后台语料索引会逐句分词并解压词典释义，在长书上
+  /// 占满 CPU 导致朗读卡顿 / ANR；默认关可保证即使偏好丢失或数据库重建也不会
+  /// 自动打开。需要时仍可在设置里手动开启。
+  /// 偏好还没装好（独立弹窗 entry point / 测试替身没跑 initialise）时按默认值，
+  /// 不抛——判据放在这个 getter 自己身上，弹窗注入等读它的地方不各自判空。
   bool get librarySentencesEnabled =>
-      _prefsRepo?.getPref(kLibrarySentencesEnabledPrefKey, defaultValue: true)
+      _prefsRepo?.getPref(kLibrarySentencesEnabledPrefKey, defaultValue: false)
           as bool? ??
-      true;
+      false;
   bool get isPreferencesReady => _prefsRepo != null;
 
   /// v101 统一更新提醒。懒建：四个投递方（番剧订阅检查、漫画库刷新、扩展检查、

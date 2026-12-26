@@ -1153,8 +1153,10 @@ class AudiobookPlayerController extends ChangeNotifier {
           _sourceBaseIndex = 0;
           _ttsTotalLength = audioSources.length;
           _ttsAllSources = audioSources;
-          final int initialCount =
-              audioSources.length.clamp(0, _kTtsWindowSize);
+          final int initialCount = audioSources.length.clamp(
+            0,
+            _kTtsWindowSize,
+          );
           _ttsConcatSource = ConcatenatingAudioSource(
             children: audioSources.sublist(0, initialCount),
           );
@@ -1216,7 +1218,9 @@ class AudiobookPlayerController extends ChangeNotifier {
             );
             // TTS 窗口模式：落点可能不在头一窗里（从历史位置恢复长书），先确保窗口
             // 覆盖它，再换算成窗口内索引，否则会 seek 到越界下标。
-            final int globalTarget = await _ensureWindowContains(target.fileIndex);
+            final int globalTarget = await _ensureWindowContains(
+              target.fileIndex,
+            );
             await _player.seek(
               Duration(milliseconds: target.offsetMs),
               index: _windowIndexOf(globalTarget),
@@ -1538,10 +1542,9 @@ class AudiobookPlayerController extends ChangeNotifier {
   static const int _kTtsWindowTrimKeep = 8;
 
   /// 播放器**局部**索引 → **全书**句索引（窗口模式下所有索引换算的唯一入口）。
-  int get _currentFileIndex =>
-      _isWindowed
-          ? (_player.currentIndex ?? 0) + _sourceBaseIndex
-          : (_player.currentIndex ?? 0);
+  int get _currentFileIndex => _isWindowed
+      ? (_player.currentIndex ?? 0) + _sourceBaseIndex
+      : (_player.currentIndex ?? 0);
 
   /// 全书句索引 → 播放器局部索引（显式 seek / initialIndex / 时长查表用）。
   int _windowIndexOf(int globalIndex) =>
@@ -1558,7 +1561,9 @@ class AudiobookPlayerController extends ChangeNotifier {
     _ttsWindowMutex = myFuture;
     (prev ?? Future<void>.value())
         .then((_) async => completer.complete(await op()))
-        .catchError((Object e, StackTrace st) => completer.completeError(e, st));
+        .catchError(
+          (Object e, StackTrace st) => completer.completeError(e, st),
+        );
     return completer.future.whenComplete(() {
       if (identical(_ttsWindowMutex, myFuture)) _ttsWindowMutex = null;
     });
@@ -1586,12 +1591,15 @@ class AudiobookPlayerController extends ChangeNotifier {
   Future<void> _rebuildWindowAround(int globalIndex) async {
     final List<AudioSource>? all = _ttsAllSources;
     if (all == null || _ttsTotalLength == 0) return;
-    final int startBase =
-        (globalIndex - _kTtsWindowTrimKeep).clamp(0, _ttsTotalLength);
+    final int startBase = (globalIndex - _kTtsWindowTrimKeep).clamp(
+      0,
+      _ttsTotalLength,
+    );
     final int end = (startBase + _kTtsWindowSize).clamp(0, _ttsTotalLength);
     final int len = end - startBase;
-    final int initialIndex =
-        len <= 0 ? 0 : (globalIndex - startBase).clamp(0, len - 1);
+    final int initialIndex = len <= 0
+        ? 0
+        : (globalIndex - startBase).clamp(0, len - 1);
     _sourceBaseIndex = startBase;
     _ttsConcatSource = ConcatenatingAudioSource(
       children: all.sublist(startBase, end),
@@ -1622,7 +1630,7 @@ class AudiobookPlayerController extends ChangeNotifier {
     }
     final bool needExtend =
         globalCurrent >= _windowEnd - _kTtsWindowLookahead &&
-            _windowEnd < _ttsTotalLength;
+        _windowEnd < _ttsTotalLength;
     final bool needTrim = rawIndex > _kTtsWindowTrimKeep;
     if (!needExtend && !needTrim) return;
 
@@ -1633,8 +1641,10 @@ class AudiobookPlayerController extends ChangeNotifier {
         final int gCur = _sourceBaseIndex + cur;
         if (gCur >= _windowEnd - _kTtsWindowLookahead &&
             _windowEnd < _ttsTotalLength) {
-          final int addEnd =
-              (_windowEnd + _kTtsWindowLookahead).clamp(0, _ttsTotalLength);
+          final int addEnd = (_windowEnd + _kTtsWindowLookahead).clamp(
+            0,
+            _ttsTotalLength,
+          );
           if (addEnd > _windowEnd) {
             await concat.addAll(all.sublist(_windowEnd, addEnd));
             _windowEnd = addEnd;
@@ -1833,10 +1843,11 @@ class AudiobookPlayerController extends ChangeNotifier {
     // 否则随后的 [_maintainTtsWindow] 会拿旧的 _ttsConcatSource 增删。
     final ConcatenatingAudioSource nextSource;
     if (_isWindowed) {
-      final int start =
-          (fileIndex - _kTtsWindowTrimKeep).clamp(0, audioSources.length);
-      final int end =
-          (start + _kTtsWindowSize).clamp(0, audioSources.length);
+      final int start = (fileIndex - _kTtsWindowTrimKeep).clamp(
+        0,
+        audioSources.length,
+      );
+      final int end = (start + _kTtsWindowSize).clamp(0, audioSources.length);
       _sourceBaseIndex = start;
       _ttsAllSources = audioSources;
       _ttsTotalLength = audioSources.length;
@@ -1906,7 +1917,10 @@ class AudiobookPlayerController extends ChangeNotifier {
   }
 
   /// 下发显式 seek 并登记「平台尚未返回」窗口（见 [_explicitSeekPlatformPending]）。
-  Future<void> _seekPlatformForExplicitSeek(int fileIndex, int positionMs) async {
+  Future<void> _seekPlatformForExplicitSeek(
+    int fileIndex,
+    int positionMs,
+  ) async {
     // TTS 窗口模式：目标句可能不在当前这一窗里（跳句 / 从历史位置恢复），先确保窗口
     // 覆盖它（必要时重建），再换算成窗口内索引，否则会 seek 到越界下标。
     final int globalIndex = await _ensureWindowContains(fileIndex);

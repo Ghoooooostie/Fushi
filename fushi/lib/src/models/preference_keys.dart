@@ -322,8 +322,9 @@ const Set<String> kKnownPreferenceKeys = <String>{
   // bool（默认 false）：已删除的「查词时让 AI 按句意挑词条」开关（2026-10-09
   // 所有者拍板移除）。存量键冻结、不再读写；留在这里只为键名不被别的功能复用。
   'lookup_ai_context_auto',
-  // bool（默认 true，D-L2）：查词弹窗「我库里的例句」区块（作品图谱 L4）。关掉时弹窗不渲染、
-  // 也不再往语料库喂入（索引留在本机，再开时增量补齐）。常量 [kLibrarySentencesEnabledPrefKey]。
+  // bool（默认 false）：查词弹窗「我库里的例句」区块（作品图谱 L4，按用户要求默认关闭）。
+  // 关掉时弹窗不渲染、也不启动后台语料索引；该索引在长书上逐句分词 + 解压词典释义，
+  // 会占满 CPU 导致朗读卡顿 / ANR。常量 [kLibrarySentencesEnabledPrefKey]。
   'lookup_library_sentences',
   // bool（默认 true = 原行为）：进入查词页（导航点「查词」）以及清空查询后自动
   // 聚焦搜索框、弹出软键盘（反馈 cczhbM7ZOI）。关掉后只有用户点搜索框才弹。

@@ -2243,6 +2243,11 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
   // 250ms 内（reflow settle 尾沿 scroll），直接 return 不落库——治改字号/主题 reflow 的
   // settle 尾沿把瞬态滚动量当真实滚动落库。与 B-4 判据正交、各自独立单测、禁互兜底。
   DateTime? _reanchorClearedAt;
+
+  /// 听书/WebView 高亮去重：同一句在短时间内被重复通知时，不再跨桥重建
+  /// CSS.highlights（每次重建都会触发整页重排，高频重复会打满主线程 ANR）。
+  int? _lastHighlightedCueIndex;
+  DateTime? _lastHighlightAt;
   Timer? _scrollProgressThrottleTimer;
   Timer? _contentReadyTimer;
   // BUG-438 / TODO-889：内容就绪兜底超时的 wall-clock 绝对截止时刻。手柄连/断
