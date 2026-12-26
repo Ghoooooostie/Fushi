@@ -43,8 +43,15 @@ std::string to_u8(const std::u32string& s) {
 // 按段长乘上去。
 constexpr std::size_t kMaxKanaPerKanji = 6;
 
+// 混写通路的输入 / 计算预算上限：match_from 对每个汉字段按 len=1..6*run_len
+// 双分支递归，长词头或长查询会组合爆炸（真机语料索引曾因此单核 100% CPU 触发 ANR）。
+// 混写惯用句通常一两段汉字、十几个字符，这两个上限不影响正常使用。
+constexpr std::size_t kMaxInputCodePoints = 32;
+constexpr std::size_t kMaxMatchSteps = kDefaultMatchSteps;
+
 bool match_from(const std::u32string& q, std::size_t qi, const std::u32string& e, std::size_t ei,
-                const std::u32string& r, std::size_t ri) {
+                const std::u32string& r, std::size_t ri, std::size_t& steps) {
+  if (++steps > kMaxMatchSteps) return false;
   if (ei == e.size()) return qi == q.size() && ri == r.size();
   const char32_t c = e[ei];
   if (is_kanji(c)) {
@@ -59,14 +66,14 @@ bool match_from(const std::u32string& q, std::size_t qi, const std::u32string& e
     const std::size_t max_len = std::min(kMaxKanaPerKanji * run_len, r.size() - ri);
     for (std::size_t len = 1; len <= max_len; ++len) {
       // 原样写出：读音里占 len 个假名（每个汉字至少一个，具体几个由后文决定）。
-      if (literal && len >= run_len && match_from(q, qi + run_len, e, run_end, r, ri + len)) return true;
+      if (literal && len >= run_len && match_from(q, qi + run_len, e, run_end, r, ri + len, steps)) return true;
       // 写成假名：查询里的 len 个假名与读音的同一段逐字相等。
       if (qi + len <= q.size()) {
         bool same = true;
         for (std::size_t k = 0; k < len && same; ++k) {
           same = is_kana(q[qi + k]) && fold_kana(q[qi + k]) == fold_kana(r[ri + k]);
         }
-        if (same && match_from(q, qi + len, e, run_end, r, ri + len)) return true;
+        if (same && match_from(q, qi + len, e, run_end, r, ri + len, steps)) return true;
       }
     }
     return false;
@@ -74,14 +81,14 @@ bool match_from(const std::u32string& q, std::size_t qi, const std::u32string& e
   if (is_kana(c)) {
     // 词头里的假名：查询与读音都得在这里是同一个假名。
     if (qi < q.size() && ri < r.size() && fold_kana(q[qi]) == fold_kana(c) && fold_kana(r[ri]) == fold_kana(c)) {
-      return match_from(q, qi + 1, e, ei + 1, r, ri + 1);
+      return match_from(q, qi + 1, e, ei + 1, r, ri + 1, steps);
     }
     return false;
   }
   // 其它字符（・ 数字 拉丁等）：查询原样对上；读音里可能有也可能没有它。
   if (qi < q.size() && q[qi] == c) {
-    if (ri < r.size() && r[ri] == c && match_from(q, qi + 1, e, ei + 1, r, ri + 1)) return true;
-    return match_from(q, qi + 1, e, ei + 1, r, ri);
+    if (ri < r.size() && r[ri] == c && match_from(q, qi + 1, e, ei + 1, r, ri + 1, steps)) return true;
+    return match_from(q, qi + 1, e, ei + 1, r, ri, steps);
   }
   return false;
 }
@@ -112,6 +119,7 @@ std::string to_hiragana(const std::string& text) {
 std::vector<std::string> reading_candidates(
     const std::string& text, const std::function<std::vector<std::string>(const std::string&)>& run_readings) {
   const std::u32string s = to_u32(text);
+  if (s.size() > kMaxInputCodePoints) return {};
   std::size_t runs = 0;
   for (std::size_t i = 0; i < s.size(); ++i) {
     if (is_kanji(s[i]) && (i == 0 || !is_kanji(s[i - 1]))) ++runs;
@@ -171,9 +179,12 @@ std::vector<std::string> reading_candidates(
 }
 
 bool matches_mixed_orthography(const std::string& query, const std::string& expression,
-                               const std::string& reading) {
-  if (reading.empty() || query == expression) return false;
-  return match_from(to_u32(query), 0, to_u32(expression), 0, to_u32(reading), 0);
+                               const std::string& reading, std::size_t& step_budget) {
+  if (reading.empty() || query == expression || step_budget == 0) return false;
+  std::size_t steps = 0;
+  const bool matched = match_from(to_u32(query), 0, to_u32(expression), 0, to_u32(reading), 0, steps);
+  step_budget = step_budget > steps ? step_budget - steps : 0;
+  return matched;
 }
 
 }  // namespace mixed_orthography

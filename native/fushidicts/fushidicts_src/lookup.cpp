@@ -259,15 +259,21 @@ std::vector<LookupResult> Lookup::lookup(const std::string& lookup_string, int m
         // 改用各汉字段的读音拼出候选完整读音去查读音索引，查回的词条逐字核对混写关系
         // 后才收录。deinflected 记查询里的混写形，排序比较器因此把它排在同长度的表记
         // 精确命中之后。
-        if (mixed_orthography::is_mixed(deinflection.text)) {
+        if (options.allow_mixed_orthography && mixed_orthography::is_mixed(deinflection.text)) {
           auto [cand_it, fresh] = mixed_candidates_cache.try_emplace(deinflection.text);
           if (fresh) cand_it->second = mixed_orthography::reading_candidates(deinflection.text, run_readings);
+          // 跨候选共享的回溯步数预算：即使某条候选读音命中大量词条，也不会让一次
+          // 查词在混写核对上无界耗时。
+          std::size_t remaining_steps = 4000;
           for (const std::string& candidate : cand_it->second) {
+            if (remaining_steps == 0) break;
             auto [hit_it, uncached] = mixed_reading_hits.try_emplace(candidate);
             if (uncached) hit_it->second = query_.query_raw(candidate);
             std::vector<TermResult> terms;
             for (const TermResult& term : hit_it->second) {
-              if (mixed_orthography::matches_mixed_orthography(deinflection.text, term.expression, term.reading)) {
+              if (remaining_steps == 0) break;
+              if (mixed_orthography::matches_mixed_orthography(
+                      deinflection.text, term.expression, term.reading, remaining_steps)) {
                 terms.push_back(term);
               }
             }

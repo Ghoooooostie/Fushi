@@ -44,6 +44,9 @@ int32_t utf16_length(const std::string& s) {
 LookupOptions tokenize_options() {
   LookupOptions options;
   options.materialize = false;
+  // 语料分词只需要匹配长度与词形，不需要混写惯用句查询增强（该通路的回溯匹配
+  // 会在逐句索引全书时占满单核，真机 ANR 根因）。查词弹窗仍走默认 true。
+  options.allow_mixed_orthography = false;
   return options;
 }
 

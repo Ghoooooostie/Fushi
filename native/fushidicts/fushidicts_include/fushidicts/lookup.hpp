@@ -34,6 +34,10 @@ struct LookupOptions {
   // 查询语言为中文时置 true：文本预处理额外产出简体 → 繁體变体（原查询仍先试）。
   // 引擎本身语言无关，由调用方（Dart 的内容语言 / 查词来源语言）声明。
   bool chinese_simp_to_trad = false;
+  // 「汉字+假名混写惯用句」查询增强（BUG-3261）只对查词弹窗有意义。该通路对每条
+  // 候选读音命中的每个词条都跑一次回溯匹配，逐句索引整本书时能把单核打满并触发 ANR；
+  // 语料分词 / 匹配长度探测通过 tokenize_options() 显式置 false。
+  bool allow_mixed_orthography = true;
 };
 
 class Lookup {

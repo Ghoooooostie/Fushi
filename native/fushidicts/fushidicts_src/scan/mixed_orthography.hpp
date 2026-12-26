@@ -36,8 +36,15 @@ std::vector<std::string> reading_candidates(
 // [query] 是否是词条（[expression]，[reading]）的一种混写：词头的假名逐字与查询一致，
 // 每个汉字要么原样出现在查询里、要么被写成读音里与它对应的一段假名。假名比较不分
 // 平假名 / 片假名。[reading] 为空时不成立。
+// 四参版把实际消耗的回溯步数从 [step_budget] 扣掉，供调用方跨候选 / 跨词条共享预算。
+inline constexpr std::size_t kDefaultMatchSteps = 256;
 bool matches_mixed_orthography(const std::string& query, const std::string& expression,
-                               const std::string& reading);
+                               const std::string& reading, std::size_t& step_budget);
+inline bool matches_mixed_orthography(const std::string& query, const std::string& expression,
+                                      const std::string& reading) {
+  std::size_t budget = kDefaultMatchSteps;
+  return matches_mixed_orthography(query, expression, reading, budget);
+}
 
 // 读音里的片假名转平假名；其余字符原样。
 std::string to_hiragana(const std::string& text);
