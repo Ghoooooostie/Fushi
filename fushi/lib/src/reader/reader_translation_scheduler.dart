@@ -84,7 +84,10 @@ class ReaderTranslationScheduler {
   }) : _evaluate = evaluate,
        _client = client {
     // 注入的协调层（测试要用自定义冷却策略）也要挂上同一个回流口，否则译文没有出口。
-    _coordinator = coordinator ?? ReaderTranslationCoordinator(fetch: _fetch);
+    _coordinator = coordinator ?? ReaderTranslationCoordinator(
+      fetch: _fetch,
+      prefetchConcurrency: 3,
+    );
     _coordinator.onOutcome = _onOutcome;
     _coordinator.onPersist = _onPersist;
   }
@@ -192,7 +195,10 @@ class ReaderTranslationScheduler {
   ///
   /// [allowedKeys] 传当前章实际出现的段落 key，避免把整本书数千条译文一次性
   /// 序列化进 `evaluateJavascript`（那会让每次换章都卡一下）。
-  Future<int> applyCachedTranslations({Set<String>? allowedKeys}) async {
+  Future<int> applyCachedTranslations({
+    Set<String>? allowedKeys,
+    int maxCount = 12,
+  }) async {
     if (!enabled) return 0;
     final Map<String, String> cache = _coordinator.cachedEntriesSnapshot();
     final Map<String, String> entries = allowedKeys == null
@@ -202,8 +208,35 @@ class ReaderTranslationScheduler {
               if (cache.containsKey(key)) key: cache[key]!,
           };
     if (entries.isEmpty) return 0;
+    // 只序列化首屏附近可能用到的若干条：整章译文一次 jsonEncode + eval 也是
+    // 一次主线程长任务，其余段落等滚动到时由可见段扫描按缓存逐屏补上。
+    final Map<String, String> bounded = <String, String>{
+      for (final MapEntry<String, String> entry in entries.entries.take(
+        maxCount * 2,
+      ))
+        entry.key: entry.value,
+    };
     final dynamic raw = await _evaluate(
-      ReaderTranslationScripts.applyCachedTranslationsInvocation(entries),
+      ReaderTranslationScripts.applyCachedTranslationsInvocation(
+        bounded,
+        maxCount: maxCount,
+      ),
+    );
+    return raw is int ? raw : 0;
+  }
+
+  /// 开书即回填：只把当前屏幕可见、且命中缓存的段落插进 DOM。
+  /// 与 [applyCachedTranslations] 的区别是「按视口而不是按章首顺序」且不等防抖，
+  /// 所以停在中段重开时译文立刻可见，也不会一次插入整章译文顶住翻页帧。
+  Future<int> applyVisibleCachedTranslations({int limit = 12}) async {
+    if (!enabled) return 0;
+    final Map<String, String> entries = _coordinator.cachedEntriesSnapshot();
+    if (entries.isEmpty) return 0;
+    final dynamic raw = await _evaluate(
+      ReaderTranslationScripts.applyVisibleCachedTranslationsInvocation(
+        entries,
+        limit: limit,
+      ),
     );
     return raw is int ? raw : 0;
   }

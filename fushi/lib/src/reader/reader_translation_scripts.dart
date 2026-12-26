@@ -145,8 +145,7 @@ if (!window.fushiTranslation) {
     }
 
     // 回填译文的单一实现：插源段落的下一个兄弟，绝不改源节点的 textContent。
-    function applyTranslationOne(id, text) {
-      var el = document.querySelector('[' + ID_ATTR + '="' + id + '"]');
+    function applyTranslationToElement(el, id, text) {
       if (!el || !el.parentNode) return false; // 段落已被重排 / 换章带走
       var blocks = el.parentNode.children;
       for (var i = 0; i < blocks.length; i++) {
@@ -167,6 +166,11 @@ if (!window.fushiTranslation) {
       }
       el.setAttribute(DONE_ATTR, '1');
       return true;
+    }
+
+    function applyTranslationOne(id, text) {
+      return applyTranslationToElement(
+        document.querySelector('[' + ID_ATTR + '="' + id + '"]'), id, text);
     }
 
     return {
@@ -250,20 +254,25 @@ if (!window.fushiTranslation) {
           if (el.getAttribute(DONE_ATTR)) continue;
           var normalized = (el.textContent || '').trim().replace(/\s+/g, ' ');
           if (normalized !== key) continue;
-          return applyTranslationOne(ensureId(el), text);
+          return applyTranslationToElement(el, ensureId(el), text);
         }
         return false;
       },
 
       // 批量回填已缓存译文：回翻旧章 / 重进阅读器时，DOM 是新重建的，
       // 若只靠滚动逐屏扫描要等 350ms 防抖 + 每屏 12 段慢慢回填。这里一次 eval
-      // 把当前文档里所有命中缓存的段落全插上，已读内容立刻可读。
+      // 收集当前文档里命中缓存的段落，按 rAF 分批插入：只回填首屏附近的
+      // [maxCount] 段，其余等滚动到时由可见段扫描命中缓存逐屏补上。
+      // 一次性把整章上百个译文块同步塞进 DOM 会触发整章重排、顶住翻页帧，
+      // 这正是「缓存都做好了反而卡」的根因。
       // [map] 为 {归一化正文: 译文}，归一化规则与 Dart 侧 cacheKeyFor 一致。
-      applyCachedTranslations: function(map) {
+      applyCachedTranslations: function(map, maxCount) {
         if (!map) return 0;
+        var limit = (typeof maxCount === 'number' && maxCount > 0)
+          ? maxCount : 12;
         var list = candidates(document.body);
-        var count = 0;
-        for (var i = 0; i < list.length; i++) {
+        var pending = [];
+        for (var i = 0; i < list.length && pending.length < limit; i++) {
           var el = list[i];
           if (el.getAttribute(DONE_ATTR)) continue;
           var text = (el.textContent || '').trim();
@@ -271,9 +280,64 @@ if (!window.fushiTranslation) {
           var key = text.replace(/\s+/g, ' ');
           var translated = map[key];
           if (typeof translated !== 'string' || !translated) continue;
-          if (applyTranslationOne(ensureId(el), translated)) count++;
+          pending.push({ el: el, translated: translated });
         }
-        return count;
+        var total = pending.length;
+        var cursor = 0;
+        function step() {
+          var end = Math.min(cursor + 6, pending.length);
+          for (; cursor < end; cursor++) {
+            var item = pending[cursor];
+            applyTranslationToElement(item.el, ensureId(item.el), item.translated);
+          }
+          if (cursor < pending.length) requestAnimationFrame(step);
+        }
+        if (total > 0) {
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(step);
+          } else {
+            step();
+          }
+        }
+        return total;
+      },
+
+      // 开书即回填：只处理当前视口内命中缓存的段落，不扫全章、不等滚动防抖。
+      // 用户停在中段重开时，按章首顺序回填的 40 段可能完全不在屏上，才会出现
+      // 「打开很久才看到翻译」；这个方法让首屏译文在读盘缓存就绪后立刻出现。
+      applyVisibleCachedTranslations: function(map, limit) {
+        if (!map) return 0;
+        var max = (typeof limit === 'number' && limit > 0) ? limit : 12;
+        var list = candidates(document.body);
+        var pending = [];
+        for (var i = 0; i < list.length && pending.length < max; i++) {
+          var el = list[i];
+          if (el.getAttribute(DONE_ATTR)) continue;
+          if (!inWindow(el, 0)) continue;
+          var text = (el.textContent || '').trim();
+          if (text.length < 2) continue;
+          var translated = map[text.replace(/\s+/g, ' ')];
+          if (typeof translated !== 'string' || !translated) continue;
+          pending.push({ el: el, translated: translated });
+        }
+        var total = pending.length;
+        var cursor = 0;
+        function step() {
+          var end = Math.min(cursor + 6, pending.length);
+          for (; cursor < end; cursor++) {
+            var item = pending[cursor];
+            applyTranslationToElement(item.el, ensureId(item.el), item.translated);
+          }
+          if (cursor < pending.length) requestAnimationFrame(step);
+        }
+        if (total > 0) {
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(step);
+          } else {
+            step();
+          }
+        }
+        return total;
       },
 
       setVisible: function(visible) {
@@ -341,13 +405,26 @@ class ReaderTranslationScripts {
       '? window.fushiTranslation.applyTranslationByText(${_literal(sourceKey)}, '
       '${_literal(text)}) : false';
 
-  /// 一次性把 {归一化正文: 译文} 里命中的段落全回填到当前文档。
+  /// 一次性把 {归一化正文: 译文} 里命中的段落回填到当前文档。
+  /// [maxCount] 限制单次回填段数，避免整章上百个译文块同步插 DOM 顶住翻页帧。
   static String applyCachedTranslationsInvocation(
-    Map<String, String> entries,
-  ) =>
+    Map<String, String> entries, {
+    int maxCount = 12,
+  }) =>
       '(window.fushiTranslation && '
       'typeof window.fushiTranslation.applyCachedTranslations === "function") '
-      '? window.fushiTranslation.applyCachedTranslations(${jsonEncode(entries)}) : 0';
+      '? window.fushiTranslation.applyCachedTranslations('
+      '${jsonEncode(entries)}, $maxCount) : 0';
+
+  /// 开书即回填当前视口内命中缓存的段落（不等滚动防抖）。
+  static String applyVisibleCachedTranslationsInvocation(
+    Map<String, String> entries, {
+    int limit = 12,
+  }) =>
+      '(window.fushiTranslation && '
+      'typeof window.fushiTranslation.applyVisibleCachedTranslations === "function") '
+      '? window.fushiTranslation.applyVisibleCachedTranslations('
+      '${jsonEncode(entries)}, $limit) : 0';
 
   /// 译文显隐（不改 DOM，只切 body 上的 class）。
   static String setVisibleInvocation(bool visible) =>

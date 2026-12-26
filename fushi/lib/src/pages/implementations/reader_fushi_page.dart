@@ -6,6 +6,7 @@ import 'package:fushi/src/anki/source_review_session.dart';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
@@ -2102,6 +2103,17 @@ class _ReaderFushiPageState extends BaseSourcePageState<ReaderFushiPage>
   static const int _kChapterHtmlCacheLimit = 6;
   final LinkedHashMap<String, Uint8List> _sanitizedHtmlCache =
       LinkedHashMap<String, Uint8List>();
+
+  /// 段落对照翻译的章节段落抽取缓存（按章索引）。
+  ///
+  /// 同一章在「批量回填」与「三章预取窗口」里各需要一次段落列表，换章回翻也会
+  /// 重复用到；抽取需要读盘 + utf8 解码 + html 包解析整章 DOM，全在 UI isolate
+  /// 上跑会直接顶住翻页帧。这里按章缓存结果并限 8 章 LRU，配合后台 isolate 解析，
+  /// 把每章的开销从「每次 2~4 遍」降到「全书最多 1 遍且在后台」。
+  static const int _kTranslationParagraphsCacheLimit = 8;
+  final LinkedHashMap<int, List<EpubTranslationParagraph>>
+  _chapterTranslationParagraphsCache =
+      LinkedHashMap<int, List<EpubTranslationParagraph>>();
 
   /// TODO-perf（跨章·图片）预热配额（PR#469 审查）：`_prefetchAdjacentChapterImages`
   /// 把整解码后的位图塞进 WebView 图片缓存，整页插图书（1600×2400 PNG × N）在移动端

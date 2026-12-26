@@ -683,6 +683,15 @@ extension _ReaderWebView on _ReaderFushiPageState {
   Future<List<EpubTranslationParagraph>> _loadChapterTranslationParagraphs(
     int index,
   ) async {
+    // 回填与预取窗口会对同一章各取一次；不带缓存等于开书后连续解析同一章两遍。
+    final List<EpubTranslationParagraph>? cached =
+        _chapterTranslationParagraphsCache[index];
+    if (cached != null) {
+      _chapterTranslationParagraphsCache
+        ..remove(index)
+        ..[index] = cached;
+      return cached;
+    }
     final int navGen = _navigateGeneration;
     final String? filePath = _chapterFilePath(index);
     if (filePath == null) return const <EpubTranslationParagraph>[];
@@ -707,10 +716,23 @@ extension _ReaderWebView on _ReaderFushiPageState {
       if (!mounted || _navigateGeneration != navGen) {
         return const <EpubTranslationParagraph>[];
       }
-      return extractChapterTranslationParagraphs(
-        utf8.decode(built, allowMalformed: true),
-        chapterIndex: index,
+      final String html = utf8.decode(built, allowMalformed: true);
+      // html 包解析整章 DOM 是同步 CPU 密集活：挪到后台 isolate，主线程只留
+      // 读盘与净化，缓存命中时连这两项都省掉。
+      final List<EpubTranslationParagraph> paragraphs = await Isolate.run(
+        () => extractChapterTranslationParagraphs(html, chapterIndex: index),
       );
+      if (!mounted || _navigateGeneration != navGen) {
+        return const <EpubTranslationParagraph>[];
+      }
+      _chapterTranslationParagraphsCache[index] = paragraphs;
+      while (_chapterTranslationParagraphsCache.length >
+          _ReaderFushiPageState._kTranslationParagraphsCacheLimit) {
+        _chapterTranslationParagraphsCache.remove(
+          _chapterTranslationParagraphsCache.keys.first,
+        );
+      }
+      return paragraphs;
     } catch (e, stack) {
       ErrorLogService.instance.log(
         'ReaderFushi.loadChapterTranslationParagraphs',
@@ -719,24 +741,6 @@ extension _ReaderWebView on _ReaderFushiPageState {
       );
       return const <EpubTranslationParagraph>[];
     }
-  }
-
-  /// 回翻旧章时把当前章命中持久化缓存的段落一次性回填到 DOM。
-  /// 只传当前章实际出现的 key，避免每次换章都把整本书译文塞进一次 eval。
-  Future<void> _applyCurrentChapterCachedTranslations(
-    ReaderTranslationScheduler scheduler,
-  ) async {
-    final int navGen = _navigateGeneration;
-    final List<EpubTranslationParagraph> paragraphs =
-        await _loadChapterTranslationParagraphs(_currentChapter);
-    if (paragraphs.isEmpty || !mounted || _navigateGeneration != navGen) {
-      return;
-    }
-    final Set<String> keys = <String>{
-      for (final EpubTranslationParagraph p in paragraphs)
-        normalizeTranslationParagraphKey(p.text),
-    };
-    await scheduler.applyCachedTranslations(allowedKeys: keys);
   }
 
   Future<void> _prefetchChapterTranslationTargets(int index) async {
@@ -2301,7 +2305,8 @@ updateLive: function(patch) {
             ),
       initialUserScripts: UnmodifiableListView<UserScript>(<UserScript>[
         UserScript(
-          source: 'window.onerror=function(m,s,l,c,e){console.error("__FUSHI_JS_ERROR__ "+m+" at "+s+":"+l+":"+c);return false;};',
+          source:
+              'window.onerror=function(m,s,l,c,e){console.error("__FUSHI_JS_ERROR__ "+m+" at "+s+":"+l+":"+c);return false;};',
           injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
         ),
       ]),
