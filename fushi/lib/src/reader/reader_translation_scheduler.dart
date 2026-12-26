@@ -84,10 +84,9 @@ class ReaderTranslationScheduler {
   }) : _evaluate = evaluate,
        _client = client {
     // 注入的协调层（测试要用自定义冷却策略）也要挂上同一个回流口，否则译文没有出口。
-    _coordinator = coordinator ?? ReaderTranslationCoordinator(
-      fetch: _fetch,
-      prefetchConcurrency: 3,
-    );
+    _coordinator =
+        coordinator ??
+        ReaderTranslationCoordinator(fetch: _fetch, prefetchConcurrency: 3);
     _coordinator.onOutcome = _onOutcome;
     _coordinator.onPersist = _onPersist;
   }
@@ -391,6 +390,17 @@ class ReaderTranslationScheduler {
         'id=${outcome.targetId} code=${outcome.failureCode ?? '-'} '
         'engine=${_engineId.storageValue}',
       );
+      // 预取成功也立刻并入 WebView 本地缓存：用户随后滚到这一段时，
+      // 页面本地 scroll 钩子直接回填，不必等 350ms 扫描 + 跨桥往返。
+      if (outcome.isSuccess &&
+          outcome.sourceKey != null &&
+          outcome.translatedText != null) {
+        await _evaluate(
+          ReaderTranslationScripts.mergeCacheInvocation(<String, String>{
+            outcome.sourceKey!: outcome.translatedText!,
+          }),
+        );
+      }
       // 预取失败进了独立重试池，也要挂上自主重试轮询；限流退避结束后自动补译。
       if (outcome.failureCode != null) _scheduleRetryFlush();
       return;
@@ -429,6 +439,14 @@ class ReaderTranslationScheduler {
             translated,
           );
     await _evaluate(invocation);
+    // 新译出的段落也并入 WebView 本地缓存，之后滚回这一段同样即时显示。
+    if (sourceKey != null && sourceKey.isNotEmpty) {
+      await _evaluate(
+        ReaderTranslationScripts.mergeCacheInvocation(<String, String>{
+          sourceKey: translated,
+        }),
+      );
+    }
   }
 
   /// 持久化一段译文。DB 写失败静默：内存缓存已经命中，不影响本次阅读。

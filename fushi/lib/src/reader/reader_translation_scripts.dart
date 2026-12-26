@@ -36,6 +36,12 @@ if (!window.fushiTranslation) {
     var HIDDEN_CLASS = 'fushi-translation-hidden';
     var STYLE_ID = 'fushi-translation-style';
     var seq = 0;
+    // 已落盘的译文缓存：一次注入 WebView，滚动时由页面本地即时回填，
+    // 不再每屏都等 Dart 350ms 防抖 + 跨桥往返（用户读得比回填快）。
+    var cacheMap = Object.create(null);
+    var scrollHooked = false;
+    var pendingCandidates = null;
+    var pendingCursor = 0;
 
     // ── 内联样式表：自包含 ──────────────────────────────────────────
     // 单独注入一段 <style>，是为了不侵入阅读器主样式表的生成管线（它按 Markdown
@@ -173,10 +179,76 @@ if (!window.fushiTranslation) {
         document.querySelector('[' + ID_ATTR + '="' + id + '"]'), id, text);
     }
 
+    function ensurePending() {
+      if (!pendingCandidates) {
+        pendingCandidates = candidates(document.body);
+        pendingCursor = 0;
+      }
+      return pendingCandidates;
+    }
+
+    // 只回填当前视口内命中缓存的段落。候选列表按 DOM 顺序缓存并用单调游标推进：
+    // 已回填过的段落直接跳过，翻到章末也不会每次 scroll 都重扫整章几百上千个节点。
+    function applyVisibleFromCache(limit) {
+      if (!cacheMap) return 0;
+      var max = (typeof limit === 'number' && limit > 0) ? limit : 12;
+      var list = ensurePending();
+      var pending = [];
+      for (var i = pendingCursor; i < list.length && pending.length < max; i++) {
+        var el = list[i];
+        if (el.getAttribute(DONE_ATTR)) {
+          if (i === pendingCursor) pendingCursor = i + 1;
+          continue;
+        }
+        if (!inWindow(el, 0)) continue;
+        var text = (el.textContent || '').trim();
+        if (text.length < 2) continue;
+        var translated = cacheMap[text.replace(/\s+/g, ' ')];
+        if (typeof translated !== 'string' || !translated) continue;
+        pending.push({ el: el, translated: translated });
+      }
+      var total = pending.length;
+      var cursor = 0;
+      function step() {
+        var end = Math.min(cursor + 6, pending.length);
+        for (; cursor < end; cursor++) {
+          var item = pending[cursor];
+          applyTranslationToElement(item.el, ensureId(item.el), item.translated);
+        }
+        if (cursor < pending.length) requestAnimationFrame(step);
+      }
+      if (total > 0) {
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(step);
+        } else {
+          step();
+        }
+      }
+      return total;
+    }
+
+    // 滚动时页面本地即时回填：rAF 节流（最多每帧一次），零跨桥、零 350ms 防抖。
+    function hookScroll() {
+      if (scrollHooked) return;
+      scrollHooked = true;
+      var raf = 0;
+      function onScroll() {
+        if (raf) return;
+        raf = requestAnimationFrame(function() {
+          raf = 0;
+          applyVisibleFromCache(12);
+        });
+      }
+      window.addEventListener('scroll', onScroll, { passive: true, capture: true });
+      document.addEventListener('scroll', onScroll, { passive: true, capture: true });
+    }
+
     return {
       // install(C)：per-nav 参数入口。C 取 __fushiReaderConfig（同 origin）。
       applyConfig: function(C) {
         ensureStyle();
+        pendingCandidates = null;
+        pendingCursor = 0;
         var cfg = C || {};
         var color = cfg.translationColor;
         var opacity = cfg.translationOpacity;
@@ -192,6 +264,7 @@ if (!window.fushiTranslation) {
         if (document.body) {
           document.body.classList.toggle(HIDDEN_CLASS, !visible);
         }
+        hookScroll();
         return true;
       },
 
@@ -302,42 +375,28 @@ if (!window.fushiTranslation) {
         return total;
       },
 
-      // 开书即回填：只处理当前视口内命中缓存的段落，不扫全章、不等滚动防抖。
-      // 用户停在中段重开时，按章首顺序回填的 40 段可能完全不在屏上，才会出现
-      // 「打开很久才看到翻译」；这个方法让首屏译文在读盘缓存就绪后立刻出现。
+      // 把已落盘的译文一次注入 WebView 本地缓存，并立即回填当前视口。
+      // 之后滚动由 hookScroll 在页面本地即时回填，不再等 Dart 350ms 防抖 + 跨桥往返。
       applyVisibleCachedTranslations: function(map, limit) {
-        if (!map) return 0;
-        var max = (typeof limit === 'number' && limit > 0) ? limit : 12;
-        var list = candidates(document.body);
-        var pending = [];
-        for (var i = 0; i < list.length && pending.length < max; i++) {
-          var el = list[i];
-          if (el.getAttribute(DONE_ATTR)) continue;
-          if (!inWindow(el, 0)) continue;
-          var text = (el.textContent || '').trim();
-          if (text.length < 2) continue;
-          var translated = map[text.replace(/\s+/g, ' ')];
-          if (typeof translated !== 'string' || !translated) continue;
-          pending.push({ el: el, translated: translated });
-        }
-        var total = pending.length;
-        var cursor = 0;
-        function step() {
-          var end = Math.min(cursor + 6, pending.length);
-          for (; cursor < end; cursor++) {
-            var item = pending[cursor];
-            applyTranslationToElement(item.el, ensureId(item.el), item.translated);
-          }
-          if (cursor < pending.length) requestAnimationFrame(step);
-        }
-        if (total > 0) {
-          if (typeof requestAnimationFrame === 'function') {
-            requestAnimationFrame(step);
-          } else {
-            step();
+        if (map) {
+          for (var k in map) {
+            if (Object.prototype.hasOwnProperty.call(map, k)) cacheMap[k] = map[k];
           }
         }
-        return total;
+        return applyVisibleFromCache(limit);
+      },
+
+      // 在线新译出一句时增量并入本地缓存，后续滚回该段也能即时显示。
+      mergeCache: function(patch) {
+        if (!patch) return 0;
+        var added = 0;
+        for (var k in patch) {
+          if (Object.prototype.hasOwnProperty.call(patch, k)) {
+            cacheMap[k] = patch[k];
+            added++;
+          }
+        }
+        return added;
       },
 
       setVisible: function(visible) {
@@ -349,6 +408,8 @@ if (!window.fushiTranslation) {
       // 清掉全部译文 DOM 与标记，让下一次收集能重新翻 constitution 全部段落。
       // [resetIds] = 连 id 一起抹掉，用于「换了目标语言」这类必须重译的场景。
       clear: function(resetIds) {
+        pendingCandidates = null;
+        pendingCursor = 0;
         var blocks = document.querySelectorAll('.' + BLOCK_CLASS);
         for (var i = 0; i < blocks.length; i++) {
           var b = blocks[i];
@@ -425,6 +486,12 @@ class ReaderTranslationScripts {
       'typeof window.fushiTranslation.applyVisibleCachedTranslations === "function") '
       '? window.fushiTranslation.applyVisibleCachedTranslations('
       '${jsonEncode(entries)}, $limit) : 0';
+
+  /// 在线新译出一句时增量并入 WebView 侧本地缓存。
+  static String mergeCacheInvocation(Map<String, String> patch) =>
+      '(window.fushiTranslation && '
+      'typeof window.fushiTranslation.mergeCache === "function") '
+      '? window.fushiTranslation.mergeCache(${jsonEncode(patch)}) : 0';
 
   /// 译文显隐（不改 DOM，只切 body 上的 class）。
   static String setVisibleInvocation(bool visible) =>

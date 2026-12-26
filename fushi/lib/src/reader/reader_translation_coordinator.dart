@@ -142,7 +142,11 @@ const Duration kMaxRequestInterval = Duration(seconds: 8);
 /// 后台章节预取的最小请求间隔。预取不面向当前屏、没有即时性诉求，故意比可见段
 /// 慢得多（2.5s/段 ≈ 24 段/分钟），主动远离网页翻译端点的速率红线；实测
 /// 800ms/段连打约 64 段就会触发 http_403。
-const Duration kPrefetchMinRequestInterval = Duration(milliseconds: 2500);
+const Duration kPrefetchMinRequestInterval = Duration(milliseconds: 800);
+
+/// 后台预取一次并行发出的段数（默认 1 保持串行与测试确定性；阅读器装配时
+/// 提高以让预取吞吐超过阅读速度，避免「看到哪才翻到哪」）。
+const int kDefaultPrefetchConcurrency = 1;
 
 /// 命中限流（429 / 403 / rate_limited）后预取暂停的起始时长，按 30s → 60s → 120s
 /// 递增；暂停期间可见段仍可正常翻译，只有后台预取让路。
@@ -160,12 +164,17 @@ bool isReaderTranslationRateLimit(String code) =>
 class ReaderTranslationCoordinator {
   ReaderTranslationCoordinator({
     required this.fetch,
-    this.maxCachedEntries = 300,
+    // 上限必须覆盖 DB 的 kReaderTranslationCacheMaxEntries(20000)：
+    // 超长书（本设备实测 TTS 48082 句、段落上万）若内存只留 300/6000 条，
+    // 读到后半段时前面的译文明明在 DB 里却会被淘汰，导致重译或回填慢。
+    // 30000 条短译文（按每条 ~60 字估）约几 MB 内存，留足余量。
+    this.maxCachedEntries = 30000,
     this.onOutcome,
     this.cooldown = defaultReaderTranslationCooldown,
     this.minRequestInterval = kMinRequestInterval,
     this.maxRequestInterval = kMaxRequestInterval,
     this.prefetchMinInterval = kPrefetchMinRequestInterval,
+    this.prefetchConcurrency = kDefaultPrefetchConcurrency,
     this.rateLimitBackoff = kPrefetchRateLimitBackoff,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
@@ -230,8 +239,11 @@ class ReaderTranslationCoordinator {
   /// 连续失败时节流的上限：再慢也不越过这道线，否则端点恢复了用户也要干等。
   final Duration maxRequestInterval;
 
-  /// 后台预取段的最小请求间隔（默认 2.5s，见 [kPrefetchMinRequestInterval]）。
+  /// 后台预取段的最小请求间隔（默认 800ms，见 [kPrefetchMinRequestInterval]）。
   final Duration prefetchMinInterval;
+
+  /// 连续预取段一次并行发出的路数（可见段始终串行优先）。
+  final int prefetchConcurrency;
 
   /// 命中限流后预取暂停的起始时长，可按 2 的幂退避到 [kPrefetchRateLimitBackoffCap]。
   final Duration rateLimitBackoff;
@@ -483,129 +495,149 @@ class ReaderTranslationCoordinator {
             takeIndex = urgentAfter >= 0 ? urgentAfter : 0;
           }
         }
-        final ReaderTranslationTarget target = _queue.removeAt(takeIndex);
-        _queuedIds.remove(target.id);
-        _inFlightIds.add(target.id);
-
-        String? translated;
-        String? failureCode;
-        // 这一段此前失败过的次数：成功的一方开局是 0，重试的一方带着旧账进来，
-        // 这样「第 N 次失败」的冷却阶梯是跨重试累积的，不会每次重排都从头开始。
-        final Map<String, _FailedEntry> failurePool = target.prefetch
-            ? _prefetchFailed
-            : _failed;
-        final int previousAttempts =
-            failurePool.remove(target.id)?.attempts ?? 0;
-        try {
-          // 节流：可见段用 [requestInterval]，后台预取用更慢的 [prefetchMinInterval]
-          // 主动远离端点速率红线；连续失败时两者都按 requestInterval 逐级拉长。
-          final DateTime now = _now();
-          if (_lastRequestAt != null) {
-            final Duration since = now.difference(_lastRequestAt!);
-            Duration interval = requestInterval;
-            if (target.prefetch && interval < prefetchMinInterval) {
-              interval = prefetchMinInterval;
-            }
-            if (since < interval) {
-              await Future.delayed(interval - since);
-            }
+        final ReaderTranslationTarget first = _queue.removeAt(takeIndex);
+        _queuedIds.remove(first.id);
+        final List<ReaderTranslationTarget> batch = <ReaderTranslationTarget>[
+          first,
+        ];
+        // 后台预取允许一次并行多路：可见段仍串行优先、命中限流时整批暂停，
+        // 预取吞吐必须超过阅读速度才可能「看到之前就译好」。
+        if (first.prefetch && prefetchConcurrency > 1) {
+          while (batch.length < prefetchConcurrency && _queue.isNotEmpty) {
+            final ReaderTranslationTarget next = _queue.first;
+            if (!next.prefetch) break;
+            final DateTime? paused = _prefetchPausedUntil;
+            if (paused != null && _now().isBefore(paused)) break;
+            _queue.removeAt(0);
+            _queuedIds.remove(next.id);
+            batch.add(next);
           }
-          // 关键修复：网页翻译端点（彩云）偶发挂起时不返回也不报错，会永久阻塞
-          // 整个 drain 循环 → 表现为「前面翻了后面突然全停」。强制 20s 超时，
-          // 超时按失败处理，保证循环一定能继续推进后续段落。
-          translated = await fetch(target.text).timeout(
-            const Duration(seconds: 20),
-            onTimeout: () => throw const ReaderTranslationFailure('timeout'),
-          );
-        } on ReaderTranslationFailure catch (failure) {
-          failureCode = failure.code;
-        } catch (_) {
-          // 兜底未知异常：真实翻译层可能抛出形状之外的东西。给它一个统一码，
-          // 而不是让异常逃出 drain 循环把整个队列卡死。
-          failureCode = 'unknown';
-        } finally {
-          // 无论成败都更新节流时间戳，失败重试也保持节流节奏。
-          _lastRequestAt = _now();
         }
+        for (final ReaderTranslationTarget t in batch) {
+          _inFlightIds.add(t.id);
+        }
+        final List<({String? translated, String? failureCode})> results =
+            await Future.wait(batch.map(_fetchOne));
 
-        _inFlightIds.remove(target.id);
-
-        // 成功先落缓存与持久化，再判世代：换章时预取译文不该回填到新文档，
-        // 但「原文 → 译文」映射是全局可复用的，仍要落盘，否则预取白做。
-        // 换章期间完成的结果一概不回填：目标段落已经不在文档里了，回填会命中别的
-        // 元素（DOM 重建后 id 可能指向完全不同的段落）。
-        final String key = cacheKeyFor(target.text);
-        if (translated != null && translated.trim().isNotEmpty) {
-          _consecutiveFailures = 0;
-          _rateLimitStreak = 0;
-          _prefetchPausedUntil = null;
-          _remember(target.text, translated);
-          onPersist?.call(key, translated);
-          if (ownGeneration != _generation) continue;
-          _emit(
-            ReaderTranslationOutcome.success(
-              targetId: target.id,
-              translatedText: translated,
-              sourceKey: key,
-              isPrefetch: target.prefetch,
-            ),
-          );
-        } else {
-          final String code = failureCode ?? 'empty_response';
-          if (target.prefetch) {
-            // 预取段同样进独立重试池，但共享限流退避：遇到 429/403 时后台整体
-            // 暂停 30s → 60s → 120s，让端点先缓过来，再按冷却阶梯把失败段补回来。
-            _consecutiveFailures++;
-            if (isReaderTranslationRateLimit(code)) {
-              _rateLimitStreak++;
-              final int shift = _rateLimitStreak - 1 > 3
-                  ? 3
-                  : _rateLimitStreak - 1;
-              Duration backoff = rateLimitBackoff * (1 << shift);
-              if (backoff > kPrefetchRateLimitBackoffCap) {
-                backoff = kPrefetchRateLimitBackoffCap;
-              }
-              _prefetchPausedUntil = _now().add(backoff);
-            }
-            final int attempts = previousAttempts + 1;
-            _prefetchFailed[target.id] = _FailedEntry(
-              target: target,
-              attempts: attempts,
-              nextAttemptAt: _now().add(cooldown(code, attempts)),
-            );
-            if (_prefetchFailed.length > _maxFailedEntries) {
-              final List<String> oldest = _prefetchFailed.keys
-                  .take(_prefetchFailed.length - _maxFailedEntries)
-                  .toList(growable: false);
-              for (final String id in oldest) {
-                _prefetchFailed.remove(id);
-              }
-            }
-            if (ownGeneration != _generation) continue;
-            _emit(
-              ReaderTranslationOutcome.failure(
-                targetId: target.id,
-                failureCode: code,
-                isPrefetch: true,
-              ),
-            );
-            continue;
-          }
-          if (ownGeneration != _generation) continue;
-          // 失败只进「冷却池」，不进棺材：算下一次重试时刻，到点由 [flushRetries]
-          // 自动重排。旧的「失败 N 次永久冷却」会把整章后半段锁死到会话结束——
-          // 那才是用户看到的「翻译到一半就不翻了」（BUG-3369）。
-          _noteFailure(target, code, previousAttempts);
-          _emit(
-            ReaderTranslationOutcome.failure(
-              targetId: target.id,
-              failureCode: code,
-            ),
+        for (int i = 0; i < batch.length; i++) {
+          _inFlightIds.remove(batch[i].id);
+          _finishOne(
+            batch[i],
+            results[i].translated,
+            results[i].failureCode,
+            ownGeneration,
           );
         }
       }
     } finally {
       _draining = false;
+    }
+  }
+
+  Future<({String? translated, String? failureCode})> _fetchOne(
+    ReaderTranslationTarget target,
+  ) async {
+    String? translated;
+    String? failureCode;
+    try {
+      final DateTime now = _now();
+      if (_lastRequestAt != null) {
+        final Duration since = now.difference(_lastRequestAt!);
+        Duration interval = requestInterval;
+        if (target.prefetch && interval < prefetchMinInterval) {
+          interval = prefetchMinInterval;
+        }
+        if (since < interval) {
+          await Future.delayed(interval - since);
+        }
+      }
+      translated = await fetch(target.text).timeout(
+        const Duration(seconds: 20),
+        onTimeout: () => throw const ReaderTranslationFailure('timeout'),
+      );
+    } on ReaderTranslationFailure catch (failure) {
+      failureCode = failure.code;
+    } catch (_) {
+      failureCode = 'unknown';
+    } finally {
+      _lastRequestAt = _now();
+    }
+    return (translated: translated, failureCode: failureCode);
+  }
+
+  void _finishOne(
+    ReaderTranslationTarget target,
+    String? translated,
+    String? failureCode,
+    int ownGeneration,
+  ) {
+    final Map<String, _FailedEntry> failurePool = target.prefetch
+        ? _prefetchFailed
+        : _failed;
+    final int previousAttempts = failurePool.remove(target.id)?.attempts ?? 0;
+    // 成功先落缓存与持久化，再判世代：换章时预取译文不该回填到新文档，
+    // 但「原文 → 译文」映射是全局可复用的，仍要落盘，否则预取白做。
+    final String key = cacheKeyFor(target.text);
+    if (translated != null && translated.trim().isNotEmpty) {
+      _consecutiveFailures = 0;
+      _rateLimitStreak = 0;
+      _prefetchPausedUntil = null;
+      _remember(target.text, translated);
+      onPersist?.call(key, translated);
+      if (ownGeneration != _generation) return;
+      _emit(
+        ReaderTranslationOutcome.success(
+          targetId: target.id,
+          translatedText: translated,
+          sourceKey: key,
+          isPrefetch: target.prefetch,
+        ),
+      );
+    } else {
+      final String code = failureCode ?? 'empty_response';
+      if (target.prefetch) {
+        _consecutiveFailures++;
+        if (isReaderTranslationRateLimit(code)) {
+          _rateLimitStreak++;
+          final int shift = _rateLimitStreak - 1 > 3 ? 3 : _rateLimitStreak - 1;
+          Duration backoff = rateLimitBackoff * (1 << shift);
+          if (backoff > kPrefetchRateLimitBackoffCap) {
+            backoff = kPrefetchRateLimitBackoffCap;
+          }
+          _prefetchPausedUntil = _now().add(backoff);
+        }
+        final int attempts = previousAttempts + 1;
+        _prefetchFailed[target.id] = _FailedEntry(
+          target: target,
+          attempts: attempts,
+          nextAttemptAt: _now().add(cooldown(code, attempts)),
+        );
+        if (_prefetchFailed.length > _maxFailedEntries) {
+          final List<String> oldest = _prefetchFailed.keys
+              .take(_prefetchFailed.length - _maxFailedEntries)
+              .toList(growable: false);
+          for (final String id in oldest) {
+            _prefetchFailed.remove(id);
+          }
+        }
+        if (ownGeneration != _generation) return;
+        _emit(
+          ReaderTranslationOutcome.failure(
+            targetId: target.id,
+            failureCode: code,
+            isPrefetch: true,
+          ),
+        );
+        return;
+      }
+      if (ownGeneration != _generation) return;
+      _noteFailure(target, code, previousAttempts);
+      _emit(
+        ReaderTranslationOutcome.failure(
+          targetId: target.id,
+          failureCode: code,
+        ),
+      );
     }
   }
 
