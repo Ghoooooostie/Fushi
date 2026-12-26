@@ -24,11 +24,19 @@ import 'dart:async';
 
 /// 一个待译段落。[id] 只在单次文档生命周期内稳定（由 JS 侧分配），用于回填定位；
 /// [text] 才是跨章去重与缓存的依据。
+///
+/// [prefetch] 标记「后台章节预取」的段落：它们只把译文写进缓存、不回填 DOM，
+/// 优先级低于当前可见段，失败也不进重试冷却池（预取是尽力而为，下次换章重排即可）。
 class ReaderTranslationTarget {
-  const ReaderTranslationTarget({required this.id, required this.text});
+  const ReaderTranslationTarget({
+    required this.id,
+    required this.text,
+    this.prefetch = false,
+  });
 
   final String id;
   final String text;
+  final bool prefetch;
 
   @override
   String toString() => 'ReaderTranslationTarget($id)';
@@ -38,10 +46,8 @@ class ReaderTranslationTarget {
 ///
 /// [failureCode] 是 [ReaderTranslationFailure.code]，[attempts] 是该段累计失败次数
 /// （首次失败时 = 1）。调用方用它排下一次重试的时刻。
-typedef ReaderTranslationCooldown = Duration Function(
-  String failureCode,
-  int attempts,
-);
+typedef ReaderTranslationCooldown =
+    Duration Function(String failureCode, int attempts);
 
 /// 失败∞次也**不永久放弃**（BUG-3369：旧的「失败 4 次永久冷却」让整章后半段再也
 /// 翻译不出来，用户看到的就是「翻到一半就不翻了」）；但每次失败的等待必须按阶梯
@@ -60,7 +66,8 @@ Duration defaultReaderTranslationCooldown(String failureCode, int attempts) {
   const Duration cap = Duration(seconds: 60);
   final int index = (attempts < 1 ? 1 : attempts) - 1;
   final Duration base = index < steps.length ? steps[index] : cap;
-  final bool throttled = failureCode == 'http_429' ||
+  final bool throttled =
+      failureCode == 'http_429' ||
       failureCode == 'rate_limited' ||
       failureCode == 'timeout';
   return throttled ? base * 2 : base;
@@ -79,7 +86,11 @@ class ReaderTranslationFailure implements Exception {
 
 /// 一段过去失败过的段落此刻的状态。
 class _FailedEntry {
-  _FailedEntry({required this.target, required this.attempts, required this.nextAttemptAt});
+  _FailedEntry({
+    required this.target,
+    required this.attempts,
+    required this.nextAttemptAt,
+  });
 
   final ReaderTranslationTarget target;
   int attempts;
@@ -91,20 +102,28 @@ class _FailedEntry {
 }
 
 /// 一次出队的结局。成功带 [translatedText]，失败带 [failureCode]，二者恰有一个非空。
+/// [sourceKey] 是持久化缓存用的归一化原文（仅成功时非空）；[isPrefetch] 标明这是
+/// 后台章节预取段（调度层据此不往 DOM 回填）。
 class ReaderTranslationOutcome {
   ReaderTranslationOutcome.success({
     required this.targetId,
     required this.translatedText,
+    this.sourceKey,
+    this.isPrefetch = false,
   }) : failureCode = null;
 
   ReaderTranslationOutcome.failure({
     required this.targetId,
     required this.failureCode,
+    this.sourceKey,
+    this.isPrefetch = false,
   }) : translatedText = null;
 
   final String targetId;
   final String? translatedText;
   final String? failureCode;
+  final String? sourceKey;
+  final bool isPrefetch;
 
   bool get isSuccess => translatedText != null;
 }
@@ -144,6 +163,11 @@ class ReaderTranslationCoordinator {
   /// 冷却策略），那时它的回流口必须能被改写，否则译文没有出口、测试只会看到「什么
   /// 都没发生」。
   void Function(ReaderTranslationOutcome outcome)? onOutcome;
+
+  /// 译文成功落地的持久化出口。与 [onOutcome] 的区别：**不受换章世代号影响**——
+  /// 预取段正在飞的时候用户翻了章，译文不该回填到新文档，但原文→译文的映射是
+  /// 全局可复用的，仍要落盘，否则预取白做。
+  void Function(String sourceKey, String translatedText)? onPersist;
 
   /// 失败重试的等待策略。默认 [defaultReaderTranslationCooldown]，测试可换掉。
   final ReaderTranslationCooldown cooldown;
@@ -204,7 +228,8 @@ class ReaderTranslationCoordinator {
   bool get isIdle => _queue.isEmpty && _inFlightIds.isEmpty;
 
   /// 还有失败段落等着重试（冷却还没到期、也没被重排的才算）。
-  bool get hasPendingRetry => _failed.values.any((_FailedEntry e) => !e.requeued);
+  bool get hasPendingRetry =>
+      _failed.values.any((_FailedEntry e) => !e.requeued);
 
   /// 下一次重试可以开始的时刻。没有待重试段落时为 null。
   ///
@@ -236,13 +261,41 @@ class ReaderTranslationCoordinator {
 
   String? peekCache(String text) => _cache[cacheKeyFor(text)];
 
-  /// 投递一批待译段落。已缓存的立即以成功结局回流；其余入队。
+  /// 灌入持久化译文（按 LRU 从旧到新的顺序传入）。已存在的 key 不覆盖，
+  /// 避免把刚译出的新结果冲回旧值。
+  void seedCache(Map<String, String> entries) {
+    for (final MapEntry<String, String> entry in entries.entries) {
+      _cache.putIfAbsent(entry.key, () => entry.value);
+    }
+    // 按 updatedAt 升序灌入，末尾即最近使用；历史译文可能远超内存上限，
+    // 直接裁到上限，保留最近的一批即可（磁盘缓存仍在，需要时可再读）。
+    if (_cache.length > maxCachedEntries) {
+      final List<String> oldest = _cache.keys
+          .take(_cache.length - maxCachedEntries)
+          .toList(growable: false);
+      for (final String key in oldest) {
+        _cache.remove(key);
+      }
+    }
+  }
+
+  /// 当前内存译文快照，供 JS 侧一次性批量回填当前文档。
+  Map<String, String> cachedEntriesSnapshot() =>
+      Map<String, String>.from(_cache);
+
+  /// 投递一批**当前可见**待译段落。已缓存的立即以成功结局回流；其余入队，
+  /// 且一律排在后台预取段之前（用户正在看的段落永远优先）。
+  ///
+  /// 若某段此前以预取身份在队里等着，这次可见扫描点名它时会被提升为高优先级，
+  /// 而不是重复排一条（[enqueue] 的去重契约不变）。
   Future<void> enqueue(List<ReaderTranslationTarget> targets) async {
     for (final ReaderTranslationTarget target in targets) {
       if (target.text.trim().isEmpty) continue;
       // ① 已在队列 / 在飞的不重复排；② 冷却还没过的段不重复排——它留在失败池里，
       //    到期由 [flushRetries] 自己回来（用户不滚动也会回来，这是「连续翻译」的关键）。
-      if (_queuedIds.contains(target.id) || _inFlightIds.contains(target.id)) {
+      if (_inFlightIds.contains(target.id)) continue;
+      if (_queuedIds.contains(target.id)) {
+        if (!target.prefetch) _promotePrefetch(target.id);
         continue;
       }
       // 冷却中的段跳过；**已被 [flushRetries] 重排的段要放行** —— 它就靠这次入队
@@ -256,16 +309,57 @@ class ReaderTranslationCoordinator {
           ReaderTranslationOutcome.success(
             targetId: target.id,
             translatedText: cached,
+            sourceKey: cacheKeyFor(target.text),
           ),
         );
         continue;
       }
 
       _queuedIds.add(target.id);
-      _queue.add(target);
+      _insertUrgent(target);
     }
     if (_queue.isNotEmpty) {
       unawaited(_drain());
+    }
+  }
+
+  /// 投递一批后台章节预取段落。只排未缓存、未排队、未在飞的段，追加在队尾；
+  /// 当前可见段随时可以插到它们前面。
+  Future<void> enqueuePrefetch(List<ReaderTranslationTarget> targets) async {
+    bool added = false;
+    for (final ReaderTranslationTarget target in targets) {
+      if (!target.prefetch || target.text.trim().isEmpty) continue;
+      if (_queuedIds.contains(target.id) || _inFlightIds.contains(target.id)) {
+        continue;
+      }
+      if (_failed.containsKey(target.id)) continue;
+      if (peekCache(target.text) != null) continue;
+      _queuedIds.add(target.id);
+      _queue.add(target);
+      added = true;
+    }
+    if (added) unawaited(_drain());
+  }
+
+  /// 把预取段提升到所有预取段之前；不在队列里或本来就是高优先级则 no-op。
+  void _promotePrefetch(String id) {
+    final int index = _queue.indexWhere(
+      (ReaderTranslationTarget t) => t.id == id,
+    );
+    if (index < 0 || !_queue[index].prefetch) return;
+    final ReaderTranslationTarget target = _queue.removeAt(index);
+    _insertUrgent(target);
+  }
+
+  /// 插到第一个预取段之前（没有预取段则追加到队尾）。
+  void _insertUrgent(ReaderTranslationTarget target) {
+    final int firstPrefetch = _queue.indexWhere(
+      (ReaderTranslationTarget t) => t.prefetch,
+    );
+    if (firstPrefetch < 0) {
+      _queue.add(target);
+    } else {
+      _queue.insert(firstPrefetch, target);
     }
   }
 
@@ -358,24 +452,44 @@ class ReaderTranslationCoordinator {
 
         _inFlightIds.remove(target.id);
 
-        // 换章期间完成的结果一概丢弃：目标段落已经不在文档里了，回填会命中别的
+        // 成功先落缓存与持久化，再判世代：换章时预取译文不该回填到新文档，
+        // 但「原文 → 译文」映射是全局可复用的，仍要落盘，否则预取白做。
+        // 换章期间完成的结果一概不回填：目标段落已经不在文档里了，回填会命中别的
         // 元素（DOM 重建后 id 可能指向完全不同的段落）。
-        if (ownGeneration != _generation) continue;
-
+        final String key = cacheKeyFor(target.text);
         if (translated != null && translated.trim().isNotEmpty) {
           _consecutiveFailures = 0;
           _remember(target.text, translated);
+          onPersist?.call(key, translated);
+          if (ownGeneration != _generation) continue;
           _emit(
             ReaderTranslationOutcome.success(
               targetId: target.id,
               translatedText: translated,
+              sourceKey: key,
+              isPrefetch: target.prefetch,
             ),
           );
         } else {
+          final String code = failureCode ?? 'empty_response';
+          if (target.prefetch) {
+            // 预取是尽力而为：不进失败池、不触发自主重试，换章 / 重开这本书时
+            // 由窗口重新排入即可，避免几百段预取失败把重试池和轮询撑爆。
+            _consecutiveFailures++;
+            if (ownGeneration != _generation) continue;
+            _emit(
+              ReaderTranslationOutcome.failure(
+                targetId: target.id,
+                failureCode: code,
+                isPrefetch: true,
+              ),
+            );
+            continue;
+          }
+          if (ownGeneration != _generation) continue;
           // 失败只进「冷却池」，不进棺材：算下一次重试时刻，到点由 [flushRetries]
           // 自动重排。旧的「失败 N 次永久冷却」会把整章后半段锁死到会话结束——
           // 那才是用户看到的「翻译到一半就不翻了」（BUG-3369）。
-          final String code = failureCode ?? 'empty_response';
           _noteFailure(target, code, previousAttempts);
           _emit(
             ReaderTranslationOutcome.failure(
@@ -391,7 +505,11 @@ class ReaderTranslationCoordinator {
   }
 
   /// 记一次失败：attempts + 1，按 [cooldown] 算出下一次可以重试的时刻。
-  void _noteFailure(ReaderTranslationTarget target, String code, int previousAttempts) {
+  void _noteFailure(
+    ReaderTranslationTarget target,
+    String code,
+    int previousAttempts,
+  ) {
     _consecutiveFailures++;
     final int attempts = previousAttempts + 1;
     _failed[target.id] = _FailedEntry(

@@ -144,6 +144,31 @@ if (!window.fushiTranslation) {
       return r.top < window.innerHeight + ahead && r.bottom > -ahead;
     }
 
+    // 回填译文的单一实现：插源段落的下一个兄弟，绝不改源节点的 textContent。
+    function applyTranslationOne(id, text) {
+      var el = document.querySelector('[' + ID_ATTR + '="' + id + '"]');
+      if (!el || !el.parentNode) return false; // 段落已被重排 / 换章带走
+      var blocks = el.parentNode.children;
+      for (var i = 0; i < blocks.length; i++) {
+        var b = blocks[i];
+        if (b.getAttribute(FOR_ATTR) === id) {
+          b.parentNode.removeChild(b);
+          break;
+        }
+      }
+      var block = document.createElement('div');
+      block.className = BLOCK_CLASS;
+      block.setAttribute(FOR_ATTR, id);
+      block.textContent = text;
+      if (el.nextSibling) {
+        el.parentNode.insertBefore(block, el.nextSibling);
+      } else {
+        el.parentNode.appendChild(block);
+      }
+      el.setAttribute(DONE_ATTR, '1');
+      return true;
+    }
+
     return {
       // install(C)：per-nav 参数入口。C 取 __fushiReaderConfig（同 origin）。
       applyConfig: function(C) {
@@ -211,27 +236,28 @@ if (!window.fushiTranslation) {
       // textContent，进而污染分页 / 查词 / 学习单位计数那几条链路（它们都按 TextNode
       // 遍历同一份 DOM）。作为兄弟节点，源段落的 textContent 逐字不变。
       applyTranslation: function(id, text) {
-        var el = document.querySelector('[' + ID_ATTR + '="' + id + '"]');
-        if (!el || !el.parentNode) return false; // 段落已被重排 / 换章带走
-        var blocks = el.parentNode.children;
-        for (var i = 0; i < blocks.length; i++) {
-          var b = blocks[i];
-          if (b.getAttribute(FOR_ATTR) === id) {
-            b.parentNode.removeChild(b);
-            break;
-          }
+        return applyTranslationOne(id, text);
+      },
+
+      // 批量回填已缓存译文：回翻旧章 / 重进阅读器时，DOM 是新重建的，
+      // 若只靠滚动逐屏扫描要等 350ms 防抖 + 每屏 12 段慢慢回填。这里一次 eval
+      // 把当前文档里所有命中缓存的段落全插上，已读内容立刻可读。
+      // [map] 为 {归一化正文: 译文}，归一化规则与 Dart 侧 cacheKeyFor 一致。
+      applyCachedTranslations: function(map) {
+        if (!map) return 0;
+        var list = candidates(document.body);
+        var count = 0;
+        for (var i = 0; i < list.length; i++) {
+          var el = list[i];
+          if (el.getAttribute(DONE_ATTR)) continue;
+          var text = (el.textContent || '').trim();
+          if (text.length < 2) continue;
+          var key = text.replace(/\s+/g, ' ');
+          var translated = map[key];
+          if (typeof translated !== 'string' || !translated) continue;
+          if (applyTranslationOne(ensureId(el), translated)) count++;
         }
-        var block = document.createElement('div');
-        block.className = BLOCK_CLASS;
-        block.setAttribute(FOR_ATTR, id);
-        block.textContent = text;
-        if (el.nextSibling) {
-          el.parentNode.insertBefore(block, el.nextSibling);
-        } else {
-          el.parentNode.appendChild(block);
-        }
-        el.setAttribute(DONE_ATTR, '1');
-        return true;
+        return count;
       },
 
       setVisible: function(visible) {
@@ -288,6 +314,14 @@ class ReaderTranslationScripts {
       'typeof window.fushiTranslation.applyTranslation === "function") '
       '? window.fushiTranslation.applyTranslation(${_literal(targetId)}, '
       '${_literal(text)}) : false';
+
+  /// 一次性把 {归一化正文: 译文} 里命中的段落全回填到当前文档。
+  static String applyCachedTranslationsInvocation(
+    Map<String, String> entries,
+  ) =>
+      '(window.fushiTranslation && '
+      'typeof window.fushiTranslation.applyCachedTranslations === "function") '
+      '? window.fushiTranslation.applyCachedTranslations(${jsonEncode(entries)}) : 0';
 
   /// 译文显隐（不改 DOM，只切 body 上的 class）。
   static String setVisibleInvocation(bool visible) =>

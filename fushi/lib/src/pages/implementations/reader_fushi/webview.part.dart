@@ -601,6 +601,100 @@ extension _ReaderWebView on _ReaderFushiPageState {
     );
   }
 
+  /// 段落对照翻译的章节预取窗口：当前章之后 [ReaderTranslationScheduler.prefetchChapters]
+  /// 章（默认 2 章）的正文段落提前进翻译队列；换章时 [_onRestoreComplete] 重跑本方法，
+  /// 窗口随之向后滑动，此前已译出的段落由持久化缓存兜住，回翻随时可看。
+  ///
+  /// 预取段在协调层排在当前可见段之后，靠 800ms 节流在后台慢慢完成，不会抢正在读的
+  /// 那一屏；读盘 + 解析 + 净化都走异步，不占恢复帧。
+  void _scheduleTranslationChapterPrefetch() {
+    final ReaderTranslationScheduler? scheduler = _translation;
+    final EpubBook? book = _book;
+    if (scheduler == null || !scheduler.enabled || book == null) return;
+    for (int delta = 1; delta <= scheduler.prefetchChapters; delta++) {
+      final int index = _currentChapter + delta;
+      if (index >= book.chapters.length) break;
+      if (book.chapters[index].isNav) continue;
+      unawaited(_prefetchChapterTranslationTargets(index));
+    }
+  }
+
+  /// 读取并抽取第 [index] 章的待译段落，与 WebView 加载的净化 HTML 同口径。
+  /// 换章 / 卸载后返回空列表，避免旧章结果串到新文档。
+  Future<List<EpubTranslationParagraph>> _loadChapterTranslationParagraphs(
+    int index,
+  ) async {
+    final int navGen = _navigateGeneration;
+    final String? filePath = _chapterFilePath(index);
+    if (filePath == null) return const <EpubTranslationParagraph>[];
+    try {
+      final File file = File(filePath);
+      if (!await file.exists()) return const <EpubTranslationParagraph>[];
+      final Uint8List raw = await file.readAsBytes();
+      if (!mounted || _navigateGeneration != navGen) {
+        return const <EpubTranslationParagraph>[];
+      }
+      // 在线小说按需取章：正文还没落盘时跳过占位页，等真正翻到那一章再排。
+      if (_onlineChapterLoader != null &&
+          utf8
+              .decode(raw, allowMalformed: true)
+              .contains(kLnReaderPendingChapterAttribute)) {
+        return const <EpubTranslationParagraph>[];
+      }
+      final Uint8List built = _buildSanitizedChapterHtmlBytes(
+        raw,
+        chapterIndex: index,
+      );
+      if (!mounted || _navigateGeneration != navGen) {
+        return const <EpubTranslationParagraph>[];
+      }
+      return extractChapterTranslationParagraphs(
+        utf8.decode(built, allowMalformed: true),
+        chapterIndex: index,
+      );
+    } catch (e, stack) {
+      ErrorLogService.instance.log(
+        'ReaderFushi.loadChapterTranslationParagraphs',
+        e,
+        stack,
+      );
+      return const <EpubTranslationParagraph>[];
+    }
+  }
+
+  /// 回翻旧章时把当前章命中持久化缓存的段落一次性回填到 DOM。
+  /// 只传当前章实际出现的 key，避免每次换章都把整本书译文塞进一次 eval。
+  Future<void> _applyCurrentChapterCachedTranslations(
+    ReaderTranslationScheduler scheduler,
+  ) async {
+    final int navGen = _navigateGeneration;
+    final List<EpubTranslationParagraph> paragraphs =
+        await _loadChapterTranslationParagraphs(_currentChapter);
+    if (paragraphs.isEmpty || !mounted || _navigateGeneration != navGen) {
+      return;
+    }
+    final Set<String> keys = <String>{
+      for (final EpubTranslationParagraph p in paragraphs)
+        normalizeTranslationParagraphKey(p.text),
+    };
+    await scheduler.applyCachedTranslations(allowedKeys: keys);
+  }
+
+  Future<void> _prefetchChapterTranslationTargets(int index) async {
+    final int navGen = _navigateGeneration;
+    final List<EpubTranslationParagraph> paragraphs =
+        await _loadChapterTranslationParagraphs(index);
+    if (paragraphs.isEmpty || !mounted || _navigateGeneration != navGen) {
+      return;
+    }
+    final ReaderTranslationScheduler? scheduler = _translation;
+    if (scheduler == null || !scheduler.enabled) return;
+    await scheduler.prefetchChapterTargets(<ReaderTranslationTarget>[
+      for (final EpubTranslationParagraph p in paragraphs)
+        ReaderTranslationTarget(id: p.id, text: p.text, prefetch: true),
+    ]);
+  }
+
   /// TODO-perf（跨章·图片）：把下一章的插图预热进 WebView 的 HTTP 缓存。
   ///
   /// 实测（`[chapter-perf]`，1600×2400 PNG × 3~4 张的章节）：**首次**进入带插图的章

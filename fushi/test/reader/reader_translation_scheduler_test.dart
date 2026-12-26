@@ -281,6 +281,75 @@ void main() {
       expect(engine.translated, <String>['好的正文']);
     });
   });
+
+  group('章节预取与持久化缓存', () {
+    test('ensureCacheLoaded 灌入译文后扫描直接回填、不发在线请求', () async {
+      final _FakeWebView web = _FakeWebView();
+      final _FakeEngine engine = _FakeEngine();
+      web.responses['collectVisibleTargets'] = '[{"id":"v1","text":"原文"}]';
+      int loaderCalls = 0;
+      final ReaderTranslationScheduler scheduler = _build(
+        web,
+        engine,
+        cacheLoader: () async {
+          loaderCalls++;
+          return <String, String>{'原文': '缓存译文'};
+        },
+      )..enabled = true;
+
+      await scheduler.ensureCacheLoaded();
+      await scheduler.ensureCacheLoaded(); // 幂等，只读一次
+      expect(loaderCalls, 1);
+
+      scheduler.scheduleVisibleScan();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      expect(engine.attempts, 0);
+      expect(web.callsContaining('applyTranslation'), isNotEmpty);
+      expect(web.calls.last, contains('缓存译文'));
+    });
+
+    test('applyCachedTranslations 一次 eval 批量回填当前文档', () async {
+      final _FakeWebView web = _FakeWebView();
+      final _FakeEngine engine = _FakeEngine();
+      final ReaderTranslationScheduler scheduler = _build(
+        web,
+        engine,
+        cacheLoader: () async => <String, String>{'段落一': '译文一', '段落二': '译文二'},
+      )..enabled = true;
+
+      await scheduler.ensureCacheLoaded();
+      final int applied = await scheduler.applyCachedTranslations();
+      expect(applied, 0); // 假 WebView 返回 null，按 0 处理
+      expect(web.callsContaining('applyCachedTranslations'), hasLength(1));
+      expect(web.calls.last, contains('译文一'));
+      expect(web.calls.last, contains('译文二'));
+    });
+
+    test('章节预取译文落盘持久化，但不回填到当前 DOM', () async {
+      final _FakeWebView web = _FakeWebView();
+      final _FakeEngine engine = _FakeEngine();
+      final Map<String, String> persisted = <String, String>{};
+      final ReaderTranslationScheduler scheduler = _build(
+        web,
+        engine,
+        cacheSaver: (String key, String value) async {
+          persisted[key] = value;
+        },
+      )..enabled = true;
+
+      await scheduler.prefetchChapterTargets(<ReaderTranslationTarget>[
+        ReaderTranslationTarget(id: 'pf-1', text: '后两章正文', prefetch: true),
+      ]);
+      for (int i = 0; i < 6; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      expect(persisted['后两章正文'], '这是译文');
+      expect(web.callsContaining('applyTranslation'), isEmpty);
+    });
+  });
 }
 
 /// 走**真实的** [TranslationClient] 路由，只把引擎换成假的：这样连「没装配的引擎 →
@@ -290,17 +359,20 @@ ReaderTranslationScheduler _build(
   _FakeEngine engine, {
   Duration retryPoll = kReaderTranslationRetryPoll,
   ReaderTranslationCoordinator? coordinator,
-}) =>
-    ReaderTranslationScheduler(
-      evaluate: web.evaluate,
-      client: TranslationClient(
-        translators: <TranslationEngineId, Translator>{
-          TranslationEngineId.caiyun: _FakeTranslator(engine),
-        },
-      ),
-      retryPoll: retryPoll,
-      coordinator: coordinator,
-    );
+  ReaderTranslationCacheLoader? cacheLoader,
+  ReaderTranslationCacheSaver? cacheSaver,
+}) => ReaderTranslationScheduler(
+  evaluate: web.evaluate,
+  client: TranslationClient(
+    translators: <TranslationEngineId, Translator>{
+      TranslationEngineId.caiyun: _FakeTranslator(engine),
+    },
+  ),
+  retryPoll: retryPoll,
+  coordinator: coordinator,
+  cacheLoader: cacheLoader,
+  cacheSaver: cacheSaver,
+);
 
 /// 假的翻译引擎实现：成功 / 失败由 [_FakeEngine] 决定。
 class _FakeTranslator extends Translator {

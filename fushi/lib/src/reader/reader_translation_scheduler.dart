@@ -58,6 +58,16 @@ const Duration kReaderTranslationRetryPoll = Duration(seconds: 2);
 /// `_controller.evaluateJavascript(source: ...)`。
 typedef ReaderTranslationEval = Future<dynamic> Function(String source);
 
+/// 从持久化缓存读取本书、本引擎、本目标语言的全部译文（按 LRU 从旧到新）。
+typedef ReaderTranslationCacheLoader = Future<Map<String, String>> Function();
+
+/// 一段译文成功落地后写入持久化缓存。
+typedef ReaderTranslationCacheSaver =
+    Future<void> Function(String sourceKey, String translatedText);
+
+/// 当前章之后预取几章的译文。
+const int kReaderTranslationPrefetchChapters = 2;
+
 /// 翻译调度器。
 class ReaderTranslationScheduler {
   ReaderTranslationScheduler({
@@ -67,12 +77,16 @@ class ReaderTranslationScheduler {
     this.aheadPx = kReaderTranslationAheadPx,
     this.maxPerScan = kReaderTranslationMaxPerScan,
     this.retryPoll = kReaderTranslationRetryPoll,
+    this.cacheLoader,
+    this.cacheSaver,
+    this.prefetchChapters = kReaderTranslationPrefetchChapters,
     ReaderTranslationCoordinator? coordinator,
-  })  : _evaluate = evaluate,
-        _client = client {
+  }) : _evaluate = evaluate,
+       _client = client {
     // 注入的协调层（测试要用自定义冷却策略）也要挂上同一个回流口，否则译文没有出口。
     _coordinator = coordinator ?? ReaderTranslationCoordinator(fetch: _fetch);
     _coordinator.onOutcome = _onOutcome;
+    _coordinator.onPersist = _onPersist;
   }
 
   final ReaderTranslationEval _evaluate;
@@ -110,8 +124,19 @@ class ReaderTranslationScheduler {
   /// 世代号：[cancelForNavigation] 自增。过期的 eval 结果与回填一律丢弃。
   int _navGeneration = 0;
 
+  /// 持久化译文缓存的读写口。为 null 时退化为纯内存缓存（单元测试无需 DB）。
+  final ReaderTranslationCacheLoader? cacheLoader;
+  final ReaderTranslationCacheSaver? cacheSaver;
+
+  /// 当前章之后预取的章节数（默认 2）。
+  final int prefetchChapters;
+
+  /// 持久化缓存是否已经灌入本次阅读会话。换书 / 换目标语言时置 false。
+  bool _cacheLoaded = false;
+
   TranslationEngineId _engineId = TranslationEngineId.caiyun;
-  TranslationTargetLanguage _target = TranslationTargetLanguage.simplifiedChinese;
+  TranslationTargetLanguage _target =
+      TranslationTargetLanguage.simplifiedChinese;
 
   /// 翻译总开关。关掉时不再扫描，也不再发请求（已插的译文由 `clear` 决定是否保留）。
   bool enabled = false;
@@ -141,10 +166,55 @@ class ReaderTranslationScheduler {
     }
     if (languageChanged) {
       _coordinator.reset();
+      _cacheLoaded = false;
     }
     // 重新打开翻译（同一语言）时，上次会话里还在冷却的段落要接着重来，否则它们
     // 要等下一次滚动才可能被重新收集。
     if (_coordinator.hasPendingRetry) _scheduleRetryFlush();
+  }
+
+  /// 把持久化译文灌入内存协调层（单次阅读会话只加载一次）。
+  ///
+  /// 失败不影响阅读：退化为纯内存缓存，仍可正常在线翻译。
+  Future<void> ensureCacheLoaded() async {
+    if (_cacheLoaded || cacheLoader == null) return;
+    _cacheLoaded = true;
+    try {
+      final Map<String, String> entries = await cacheLoader!();
+      _coordinator.seedCache(entries);
+    } catch (_) {
+      // 缓存是增强，DB 读失败不该让翻译停摆。
+    }
+  }
+
+  /// 一次性把当前文档里所有命中缓存的段落回填到 DOM。
+  /// 返回回填段数；回翻已读章节时靠它免去逐屏扫描与重复请求。
+  ///
+  /// [allowedKeys] 传当前章实际出现的段落 key，避免把整本书数千条译文一次性
+  /// 序列化进 `evaluateJavascript`（那会让每次换章都卡一下）。
+  Future<int> applyCachedTranslations({Set<String>? allowedKeys}) async {
+    if (!enabled) return 0;
+    final Map<String, String> cache = _coordinator.cachedEntriesSnapshot();
+    final Map<String, String> entries = allowedKeys == null
+        ? cache
+        : <String, String>{
+            for (final String key in allowedKeys)
+              if (cache.containsKey(key)) key: cache[key]!,
+          };
+    if (entries.isEmpty) return 0;
+    final dynamic raw = await _evaluate(
+      ReaderTranslationScripts.applyCachedTranslationsInvocation(entries),
+    );
+    return raw is int ? raw : 0;
+  }
+
+  /// 投递一章的后台预取段落。它们排在可见段之后、由协调层串行空闲译出，
+  /// 只把译文写入缓存，不回填当前 DOM。
+  Future<void> prefetchChapterTargets(
+    List<ReaderTranslationTarget> targets,
+  ) async {
+    if (!enabled || targets.isEmpty) return;
+    await _coordinator.enqueuePrefetch(targets);
   }
 
   /// 文档就绪：让 JS 侧按当前 config 装一次样式与显隐。
@@ -156,12 +226,13 @@ class ReaderTranslationScheduler {
     required String color,
     required double opacity,
     required bool visible,
-  }) =>
-      _evaluate(ReaderTranslationScripts.liveUpdateInvocation(
-        color: color,
-        opacity: opacity,
-        visible: visible,
-      ));
+  }) => _evaluate(
+    ReaderTranslationScripts.liveUpdateInvocation(
+      color: color,
+      opacity: opacity,
+      visible: visible,
+    ),
+  );
 
   Future<void> setVisible(bool visible) =>
       _evaluate(ReaderTranslationScripts.setVisibleInvocation(visible));
@@ -273,6 +344,15 @@ class ReaderTranslationScheduler {
   }
 
   Future<void> _onOutcome(ReaderTranslationOutcome outcome) async {
+    // 后台章节预取只把译文写进缓存，不回填当前 DOM，也不触发可见段失败重试轮询。
+    if (outcome.isPrefetch) {
+      debugPrint(
+        '[fushi-translation] prefetch ${outcome.isSuccess ? 'ok' : 'fail'} '
+        'id=${outcome.targetId} code=${outcome.failureCode ?? '-'} '
+        'engine=${_engineId.storageValue}',
+      );
+      return;
+    }
     final String? translated = outcome.translatedText;
     if (translated == null) {
       // 失败只在本段留出空白，不打 UI 骚扰用户；但打一行日志，便于真机用
@@ -299,6 +379,17 @@ class ReaderTranslationScheduler {
         translated,
       ),
     );
+  }
+
+  /// 持久化一段译文。DB 写失败静默：内存缓存已经命中，不影响本次阅读。
+  Future<void> _onPersist(String sourceKey, String translatedText) async {
+    final ReaderTranslationCacheSaver? saver = cacheSaver;
+    if (saver == null) return;
+    try {
+      await saver(sourceKey, translatedText);
+    } catch (_) {
+      // 译文缓存是增强，落盘失败不能打断翻译队列。
+    }
   }
 
   /// 解析 JS 回传的 `[{id, text}]`。JS 侧已经保证是 JSON 文本。

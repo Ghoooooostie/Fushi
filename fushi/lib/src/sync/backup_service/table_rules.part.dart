@@ -354,6 +354,8 @@ const Map<String, BackupTableRule> backupTableRules = <String, BackupTableRule>{
   // v136：AI 助手对话与操作记录，设备本地，见 2026-10-26 设计稿 §5.3。
   'ai_agent_sessions': BackupTableRule.deviceLocal(),
   'ai_agent_actions': BackupTableRule.deviceLocal(),
+  // v140：阅读器段落译文缓存，可由原文重译重建，设备本地。
+  'reader_translation_cache': BackupTableRule.deviceLocal(),
   // v128：内置浏览器标签页会话 / 最近关闭 / 下载记录，设备本地。
   'web_browser_session_tabs': BackupTableRule.deviceLocal(),
   'web_browser_closed_tabs': BackupTableRule.deviceLocal(),

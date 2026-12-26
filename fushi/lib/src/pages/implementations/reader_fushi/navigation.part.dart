@@ -357,11 +357,28 @@ extension _ReaderNavigation on _ReaderFushiPageState {
 
   // ── 段落对照翻译 ──────────────────────────────────────────────────
 
+  /// 译文持久化缓存的作用域：`(bookUid, engine, targetLanguage)`。
+  /// 任一要素缺失时返回 null，退化为纯内存缓存。
+  (String, String, String)? _readerTranslationScope() {
+    final String? bookUid = _bookUid;
+    final ReaderSettings? settings = ReaderFushiSource.readerSettings;
+    if (bookUid == null || bookUid.isEmpty || settings == null) return null;
+    return (
+      bookUid,
+      TranslationEngineId.fromStorage(
+        settings.translationEngineId,
+      ).storageValue,
+      TranslationTargetLanguage.fromStorage(
+        settings.translationTargetLanguage,
+      ).storageValue,
+    );
+  }
 
   /// 文档已就绪 → 翻译侧在此睁眼。调用点见 [_onRestoreComplete]，那是「新文档已经
   /// 可读」的唯一权威信号（换章节页、重恢复、平移重排都走那里）。
   ///
-  /// 三步：按设置对齐 scheduler → 让 JS 侧按 config 装一次样式/显隐 → 排首屏扫描。
+  /// 四步：按设置对齐 scheduler → 装样式/显隐 → 灌持久化缓存并一次性回填本页译文 →
+  /// 排首屏扫描 + 启动「当前章 + 后两章」预取窗口。
   ///
   /// 全程吞异常：翻译是**增强**功能。走到这里时阅读器已经恢复完成、用户可以读了，
   /// 任何一步出错都不该连可用性一起赔进去，也不该污染这次 restore 的结果。
@@ -378,7 +395,13 @@ extension _ReaderNavigation on _ReaderFushiPageState {
         opacity: settings.translationOpacity,
         visible: settings.translationVisible,
       );
+      // 回翻旧章时 DOM 是重建的：先把已落盘译文灌进内存，再一次 eval 回填当前页，
+      // 已读内容立刻可读，不必等滚动扫描或重新请求在线翻译。
+      await scheduler.ensureCacheLoaded();
+      await _applyCurrentChapterCachedTranslations(scheduler);
       scheduler.scheduleVisibleScan();
+      // 当前章读起来后，后台按 800ms 节流慢慢预译后两章；可见段永远插队在前。
+      _scheduleTranslationChapterPrefetch();
     } catch (error) {
       assert(() {
         // 只暴露给开发期：Release 里静默。翻译挂了不影响读书。
@@ -466,13 +489,16 @@ extension _ReaderNavigation on _ReaderFushiPageState {
     // 用户为翻译指派的 AI 提供商；没单独指派则跟随默认提供商。拿到 null（没配）
     // 时 TranslationClient.standard 不会装配 llm 引擎，选 LLM 会自然落到
     // engine_not_configured——一眼能懂的失败，而非崩。
-    final llmProvider =
-        appModelNoUpdate.prefsRepo.resolveAiFeatureProvider(AiFeature.translation);
+    final llmProvider = appModelNoUpdate.prefsRepo.resolveAiFeatureProvider(
+      AiFeature.translation,
+    );
 
     // 阅读器生命周期内调用频率极低（换章 / 设置变更），每次重建换取「永远用最新
     // provider」：用户在 AI 设置里换 key / 换家即时生效，不必重进阅读器。旧 client
     // 持有的出站连接在此关掉，不关会攒空闲连接。
-    final TranslationClient client = TranslationClient.standard(llmProvider: llmProvider);
+    final TranslationClient client = TranslationClient.standard(
+      llmProvider: llmProvider,
+    );
     unawaited(_translationClient?.close() ?? Future<void>.value());
     _translationClient = client;
 
@@ -482,6 +508,34 @@ extension _ReaderNavigation on _ReaderFushiPageState {
           evaluate: (String source) =>
               controller.evaluateJavascript(source: source),
           client: client,
+          cacheLoader: () async {
+            final (String, String, String)? scope = _readerTranslationScope();
+            if (scope == null) return <String, String>{};
+            final FushiDatabase db = appModelNoUpdate.database;
+            // 开书时按 LRU 裁一次，避免历史缓存无限增长；读缓存本身不裁剪。
+            await db.pruneReaderTranslations(
+              bookKey: scope.$1,
+              engine: scope.$2,
+              targetLanguage: scope.$3,
+            );
+            return db.loadReaderTranslations(
+              bookKey: scope.$1,
+              engine: scope.$2,
+              targetLanguage: scope.$3,
+            );
+          },
+          cacheSaver: (String sourceKey, String translatedText) async {
+            final (String, String, String)? scope = _readerTranslationScope();
+            if (scope == null) return;
+            await appModelNoUpdate.database.upsertReaderTranslation(
+              bookKey: scope.$1,
+              engine: scope.$2,
+              targetLanguage: scope.$3,
+              sourceKey: sourceKey,
+              translatedText: translatedText,
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            );
+          },
         );
     _translation = scheduler;
     // 复用已有调度器时（翻章 / 切卷 / 重分页后「文档就绪」再次走这里），把它的出站
@@ -497,7 +551,6 @@ extension _ReaderNavigation on _ReaderFushiPageState {
       ),
     );
   }
-
 
   // ── Chapter Navigation ────────────────────────────────────────────
 

@@ -39,10 +39,14 @@ class _Harness {
       maxRequestInterval: throttled ? kMaxRequestInterval : Duration.zero,
       now: () => manualClock ? _now : DateTime.now(),
     );
+    coordinator.onPersist = (String sourceKey, String translatedText) {
+      persisted[sourceKey] = translatedText;
+    };
   }
 
   final List<String> calls = <String>[];
   final List<ReaderTranslationOutcome> outcomes = <ReaderTranslationOutcome>[];
+  final Map<String, String> persisted = <String, String>{};
   final Map<String, Completer<String>> _pending = <String, Completer<String>>{};
   ReaderTranslationFailure? nextFailure;
   final bool manualClock;
@@ -392,6 +396,84 @@ void main() {
 
       expect(h.outcomeFor('a')?.failureCode, 'empty_response');
       expect(h.coordinator.cachedCount, 0);
+    });
+  });
+
+  group('章节预取与持久化', () {
+    test('seedCache 灌入持久化译文后同正文立即命中，不发请求', () async {
+      final _Harness h = _Harness();
+      h.coordinator.seedCache(<String, String>{'A B': '持久化译文'});
+      await h.coordinator.enqueue(<ReaderTranslationTarget>[_t('a', 'A\n  B')]);
+      await settle();
+
+      expect(h.calls, isEmpty);
+      expect(h.outcomeFor('a')?.translatedText, '持久化译文');
+      expect(h.outcomeFor('a')?.sourceKey, 'A B');
+    });
+
+    test('预取段排在可见段之后，当前可见段可插队优先', () async {
+      final _Harness h = _Harness();
+      await h.coordinator.enqueuePrefetch(<ReaderTranslationTarget>[
+        ReaderTranslationTarget(id: 'pf-1', text: '后章A', prefetch: true),
+        ReaderTranslationTarget(id: 'pf-2', text: '后章B', prefetch: true),
+      ]);
+      await settle();
+      expect(h.calls, <String>['后章A']);
+
+      await h.coordinator.enqueue(<ReaderTranslationTarget>[_t('v1', '当前可见')]);
+      await settle();
+      h.complete('后章A', '译A');
+      await settle();
+      expect(h.calls, <String>['后章A', '当前可见']);
+    });
+
+    test('预取成功在换章后仍落盘，但不回填到新文档', () async {
+      final _Harness h = _Harness();
+      await h.coordinator.enqueuePrefetch(<ReaderTranslationTarget>[
+        ReaderTranslationTarget(id: 'pf-1', text: '后章A', prefetch: true),
+      ]);
+      await settle();
+
+      h.coordinator.cancel(); // 用户翻章
+      h.complete('后章A', '译A');
+      await settle();
+
+      expect(h.persisted['后章A'], '译A');
+      expect(h.outcomeFor('pf-1'), isNull); // 不往当前 DOM 回填
+    });
+
+    test('预取失败不进重试池、不污染可见段冷却', () async {
+      final _Harness h = _Harness(manualClock: true);
+      h.nextFailure = const ReaderTranslationFailure('http_429');
+      await h.coordinator.enqueuePrefetch(<ReaderTranslationTarget>[
+        ReaderTranslationTarget(id: 'pf-1', text: '后章A', prefetch: true),
+      ]);
+      await settle();
+
+      expect(h.outcomeFor('pf-1')?.isPrefetch, isTrue);
+      expect(h.coordinator.hasPendingRetry, isFalse);
+    });
+
+    test('预取段被可见扫描点名时提升优先且不重复发请求', () async {
+      final _Harness h = _Harness();
+      await h.coordinator.enqueuePrefetch(<ReaderTranslationTarget>[
+        ReaderTranslationTarget(id: 'pf-1', text: 'A', prefetch: true),
+        ReaderTranslationTarget(id: 'pf-2', text: 'B', prefetch: true),
+      ]);
+      await settle(); // A 在飞，B 排队
+
+      await h.coordinator.enqueue(<ReaderTranslationTarget>[
+        _t('v1', '当前'),
+        _t('pf-2', 'B'),
+      ]);
+      await settle();
+      h.complete('A', '译A');
+      await settle();
+      expect(h.calls.last, '当前');
+
+      h.complete('当前', '译当前');
+      await settle();
+      expect(h.calls, <String>['A', '当前', 'B']);
     });
   });
 }

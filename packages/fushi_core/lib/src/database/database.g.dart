@@ -75596,6 +75596,456 @@ class RemoteAudioBindingsCompanion
   }
 }
 
+class $ReaderTranslationCacheTable extends ReaderTranslationCache
+    with TableInfo<$ReaderTranslationCacheTable, ReaderTranslationCacheRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $ReaderTranslationCacheTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _bookKeyMeta = const VerificationMeta(
+    'bookKey',
+  );
+  @override
+  late final GeneratedColumn<String> bookKey = GeneratedColumn<String>(
+    'book_key',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _engineMeta = const VerificationMeta('engine');
+  @override
+  late final GeneratedColumn<String> engine = GeneratedColumn<String>(
+    'engine',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _targetLanguageMeta = const VerificationMeta(
+    'targetLanguage',
+  );
+  @override
+  late final GeneratedColumn<String> targetLanguage = GeneratedColumn<String>(
+    'target_language',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _sourceKeyMeta = const VerificationMeta(
+    'sourceKey',
+  );
+  @override
+  late final GeneratedColumn<String> sourceKey = GeneratedColumn<String>(
+    'source_key',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _translatedTextMeta = const VerificationMeta(
+    'translatedText',
+  );
+  @override
+  late final GeneratedColumn<String> translatedText = GeneratedColumn<String>(
+    'translated_text',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<int> updatedAt = GeneratedColumn<int>(
+    'updated_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    bookKey,
+    engine,
+    targetLanguage,
+    sourceKey,
+    translatedText,
+    updatedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'reader_translation_cache';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<ReaderTranslationCacheRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('book_key')) {
+      context.handle(
+        _bookKeyMeta,
+        bookKey.isAcceptableOrUnknown(data['book_key']!, _bookKeyMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_bookKeyMeta);
+    }
+    if (data.containsKey('engine')) {
+      context.handle(
+        _engineMeta,
+        engine.isAcceptableOrUnknown(data['engine']!, _engineMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_engineMeta);
+    }
+    if (data.containsKey('target_language')) {
+      context.handle(
+        _targetLanguageMeta,
+        targetLanguage.isAcceptableOrUnknown(
+          data['target_language']!,
+          _targetLanguageMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_targetLanguageMeta);
+    }
+    if (data.containsKey('source_key')) {
+      context.handle(
+        _sourceKeyMeta,
+        sourceKey.isAcceptableOrUnknown(data['source_key']!, _sourceKeyMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_sourceKeyMeta);
+    }
+    if (data.containsKey('translated_text')) {
+      context.handle(
+        _translatedTextMeta,
+        translatedText.isAcceptableOrUnknown(
+          data['translated_text']!,
+          _translatedTextMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_translatedTextMeta);
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {
+    bookKey,
+    engine,
+    targetLanguage,
+    sourceKey,
+  };
+  @override
+  ReaderTranslationCacheRow map(
+    Map<String, dynamic> data, {
+    String? tablePrefix,
+  }) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return ReaderTranslationCacheRow(
+      bookKey: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}book_key'],
+      )!,
+      engine: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}engine'],
+      )!,
+      targetLanguage: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}target_language'],
+      )!,
+      sourceKey: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}source_key'],
+      )!,
+      translatedText: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}translated_text'],
+      )!,
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}updated_at'],
+      )!,
+    );
+  }
+
+  @override
+  $ReaderTranslationCacheTable createAlias(String alias) {
+    return $ReaderTranslationCacheTable(attachedDatabase, alias);
+  }
+}
+
+class ReaderTranslationCacheRow extends DataClass
+    implements Insertable<ReaderTranslationCacheRow> {
+  /// 书 uid（`_bookUid` / `EpubBooks.uid`）。
+  final String bookKey;
+
+  /// 引擎 storageValue（`caiyun` / `llm`）。
+  final String engine;
+
+  /// 目标语言 storageValue（`zh` / `en` / …）。
+  final String targetLanguage;
+
+  /// 归一化后的原文。
+  final String sourceKey;
+  final String translatedText;
+
+  /// 写入时刻（毫秒），用于按 LRU 裁剪。
+  final int updatedAt;
+  const ReaderTranslationCacheRow({
+    required this.bookKey,
+    required this.engine,
+    required this.targetLanguage,
+    required this.sourceKey,
+    required this.translatedText,
+    required this.updatedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['book_key'] = Variable<String>(bookKey);
+    map['engine'] = Variable<String>(engine);
+    map['target_language'] = Variable<String>(targetLanguage);
+    map['source_key'] = Variable<String>(sourceKey);
+    map['translated_text'] = Variable<String>(translatedText);
+    map['updated_at'] = Variable<int>(updatedAt);
+    return map;
+  }
+
+  ReaderTranslationCacheCompanion toCompanion(bool nullToAbsent) {
+    return ReaderTranslationCacheCompanion(
+      bookKey: Value(bookKey),
+      engine: Value(engine),
+      targetLanguage: Value(targetLanguage),
+      sourceKey: Value(sourceKey),
+      translatedText: Value(translatedText),
+      updatedAt: Value(updatedAt),
+    );
+  }
+
+  factory ReaderTranslationCacheRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return ReaderTranslationCacheRow(
+      bookKey: serializer.fromJson<String>(json['bookKey']),
+      engine: serializer.fromJson<String>(json['engine']),
+      targetLanguage: serializer.fromJson<String>(json['targetLanguage']),
+      sourceKey: serializer.fromJson<String>(json['sourceKey']),
+      translatedText: serializer.fromJson<String>(json['translatedText']),
+      updatedAt: serializer.fromJson<int>(json['updatedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'bookKey': serializer.toJson<String>(bookKey),
+      'engine': serializer.toJson<String>(engine),
+      'targetLanguage': serializer.toJson<String>(targetLanguage),
+      'sourceKey': serializer.toJson<String>(sourceKey),
+      'translatedText': serializer.toJson<String>(translatedText),
+      'updatedAt': serializer.toJson<int>(updatedAt),
+    };
+  }
+
+  ReaderTranslationCacheRow copyWith({
+    String? bookKey,
+    String? engine,
+    String? targetLanguage,
+    String? sourceKey,
+    String? translatedText,
+    int? updatedAt,
+  }) => ReaderTranslationCacheRow(
+    bookKey: bookKey ?? this.bookKey,
+    engine: engine ?? this.engine,
+    targetLanguage: targetLanguage ?? this.targetLanguage,
+    sourceKey: sourceKey ?? this.sourceKey,
+    translatedText: translatedText ?? this.translatedText,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+  ReaderTranslationCacheRow copyWithCompanion(
+    ReaderTranslationCacheCompanion data,
+  ) {
+    return ReaderTranslationCacheRow(
+      bookKey: data.bookKey.present ? data.bookKey.value : this.bookKey,
+      engine: data.engine.present ? data.engine.value : this.engine,
+      targetLanguage: data.targetLanguage.present
+          ? data.targetLanguage.value
+          : this.targetLanguage,
+      sourceKey: data.sourceKey.present ? data.sourceKey.value : this.sourceKey,
+      translatedText: data.translatedText.present
+          ? data.translatedText.value
+          : this.translatedText,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ReaderTranslationCacheRow(')
+          ..write('bookKey: $bookKey, ')
+          ..write('engine: $engine, ')
+          ..write('targetLanguage: $targetLanguage, ')
+          ..write('sourceKey: $sourceKey, ')
+          ..write('translatedText: $translatedText, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    bookKey,
+    engine,
+    targetLanguage,
+    sourceKey,
+    translatedText,
+    updatedAt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ReaderTranslationCacheRow &&
+          other.bookKey == this.bookKey &&
+          other.engine == this.engine &&
+          other.targetLanguage == this.targetLanguage &&
+          other.sourceKey == this.sourceKey &&
+          other.translatedText == this.translatedText &&
+          other.updatedAt == this.updatedAt);
+}
+
+class ReaderTranslationCacheCompanion
+    extends UpdateCompanion<ReaderTranslationCacheRow> {
+  final Value<String> bookKey;
+  final Value<String> engine;
+  final Value<String> targetLanguage;
+  final Value<String> sourceKey;
+  final Value<String> translatedText;
+  final Value<int> updatedAt;
+  final Value<int> rowid;
+  const ReaderTranslationCacheCompanion({
+    this.bookKey = const Value.absent(),
+    this.engine = const Value.absent(),
+    this.targetLanguage = const Value.absent(),
+    this.sourceKey = const Value.absent(),
+    this.translatedText = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  ReaderTranslationCacheCompanion.insert({
+    required String bookKey,
+    required String engine,
+    required String targetLanguage,
+    required String sourceKey,
+    required String translatedText,
+    required int updatedAt,
+    this.rowid = const Value.absent(),
+  }) : bookKey = Value(bookKey),
+       engine = Value(engine),
+       targetLanguage = Value(targetLanguage),
+       sourceKey = Value(sourceKey),
+       translatedText = Value(translatedText),
+       updatedAt = Value(updatedAt);
+  static Insertable<ReaderTranslationCacheRow> custom({
+    Expression<String>? bookKey,
+    Expression<String>? engine,
+    Expression<String>? targetLanguage,
+    Expression<String>? sourceKey,
+    Expression<String>? translatedText,
+    Expression<int>? updatedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (bookKey != null) 'book_key': bookKey,
+      if (engine != null) 'engine': engine,
+      if (targetLanguage != null) 'target_language': targetLanguage,
+      if (sourceKey != null) 'source_key': sourceKey,
+      if (translatedText != null) 'translated_text': translatedText,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  ReaderTranslationCacheCompanion copyWith({
+    Value<String>? bookKey,
+    Value<String>? engine,
+    Value<String>? targetLanguage,
+    Value<String>? sourceKey,
+    Value<String>? translatedText,
+    Value<int>? updatedAt,
+    Value<int>? rowid,
+  }) {
+    return ReaderTranslationCacheCompanion(
+      bookKey: bookKey ?? this.bookKey,
+      engine: engine ?? this.engine,
+      targetLanguage: targetLanguage ?? this.targetLanguage,
+      sourceKey: sourceKey ?? this.sourceKey,
+      translatedText: translatedText ?? this.translatedText,
+      updatedAt: updatedAt ?? this.updatedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (bookKey.present) {
+      map['book_key'] = Variable<String>(bookKey.value);
+    }
+    if (engine.present) {
+      map['engine'] = Variable<String>(engine.value);
+    }
+    if (targetLanguage.present) {
+      map['target_language'] = Variable<String>(targetLanguage.value);
+    }
+    if (sourceKey.present) {
+      map['source_key'] = Variable<String>(sourceKey.value);
+    }
+    if (translatedText.present) {
+      map['translated_text'] = Variable<String>(translatedText.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<int>(updatedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ReaderTranslationCacheCompanion(')
+          ..write('bookKey: $bookKey, ')
+          ..write('engine: $engine, ')
+          ..write('targetLanguage: $targetLanguage, ')
+          ..write('sourceKey: $sourceKey, ')
+          ..write('translatedText: $translatedText, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$FushiDatabase extends GeneratedDatabase {
   _$FushiDatabase(QueryExecutor e) : super(e);
   $FushiDatabaseManager get managers => $FushiDatabaseManager(this);
@@ -75822,6 +76272,8 @@ abstract class _$FushiDatabase extends GeneratedDatabase {
   late final $AiAgentActionsTable aiAgentActions = $AiAgentActionsTable(this);
   late final $RemoteAudioBindingsTable remoteAudioBindings =
       $RemoteAudioBindingsTable(this);
+  late final $ReaderTranslationCacheTable readerTranslationCache =
+      $ReaderTranslationCacheTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -75948,6 +76400,7 @@ abstract class _$FushiDatabase extends GeneratedDatabase {
     aiAgentSessions,
     aiAgentActions,
     remoteAudioBindings,
+    readerTranslationCache,
   ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules([
@@ -126790,6 +127243,248 @@ typedef $$RemoteAudioBindingsTableProcessedTableManager =
       RemoteAudioBindingRow,
       PrefetchHooks Function()
     >;
+typedef $$ReaderTranslationCacheTableCreateCompanionBuilder =
+    ReaderTranslationCacheCompanion Function({
+      required String bookKey,
+      required String engine,
+      required String targetLanguage,
+      required String sourceKey,
+      required String translatedText,
+      required int updatedAt,
+      Value<int> rowid,
+    });
+typedef $$ReaderTranslationCacheTableUpdateCompanionBuilder =
+    ReaderTranslationCacheCompanion Function({
+      Value<String> bookKey,
+      Value<String> engine,
+      Value<String> targetLanguage,
+      Value<String> sourceKey,
+      Value<String> translatedText,
+      Value<int> updatedAt,
+      Value<int> rowid,
+    });
+
+class $$ReaderTranslationCacheTableFilterComposer
+    extends Composer<_$FushiDatabase, $ReaderTranslationCacheTable> {
+  $$ReaderTranslationCacheTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get bookKey => $composableBuilder(
+    column: $table.bookKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get engine => $composableBuilder(
+    column: $table.engine,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get targetLanguage => $composableBuilder(
+    column: $table.targetLanguage,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get sourceKey => $composableBuilder(
+    column: $table.sourceKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get translatedText => $composableBuilder(
+    column: $table.translatedText,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$ReaderTranslationCacheTableOrderingComposer
+    extends Composer<_$FushiDatabase, $ReaderTranslationCacheTable> {
+  $$ReaderTranslationCacheTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get bookKey => $composableBuilder(
+    column: $table.bookKey,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get engine => $composableBuilder(
+    column: $table.engine,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get targetLanguage => $composableBuilder(
+    column: $table.targetLanguage,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get sourceKey => $composableBuilder(
+    column: $table.sourceKey,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get translatedText => $composableBuilder(
+    column: $table.translatedText,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$ReaderTranslationCacheTableAnnotationComposer
+    extends Composer<_$FushiDatabase, $ReaderTranslationCacheTable> {
+  $$ReaderTranslationCacheTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get bookKey =>
+      $composableBuilder(column: $table.bookKey, builder: (column) => column);
+
+  GeneratedColumn<String> get engine =>
+      $composableBuilder(column: $table.engine, builder: (column) => column);
+
+  GeneratedColumn<String> get targetLanguage => $composableBuilder(
+    column: $table.targetLanguage,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get sourceKey =>
+      $composableBuilder(column: $table.sourceKey, builder: (column) => column);
+
+  GeneratedColumn<String> get translatedText => $composableBuilder(
+    column: $table.translatedText,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+}
+
+class $$ReaderTranslationCacheTableTableManager
+    extends
+        RootTableManager<
+          _$FushiDatabase,
+          $ReaderTranslationCacheTable,
+          ReaderTranslationCacheRow,
+          $$ReaderTranslationCacheTableFilterComposer,
+          $$ReaderTranslationCacheTableOrderingComposer,
+          $$ReaderTranslationCacheTableAnnotationComposer,
+          $$ReaderTranslationCacheTableCreateCompanionBuilder,
+          $$ReaderTranslationCacheTableUpdateCompanionBuilder,
+          (
+            ReaderTranslationCacheRow,
+            BaseReferences<
+              _$FushiDatabase,
+              $ReaderTranslationCacheTable,
+              ReaderTranslationCacheRow
+            >,
+          ),
+          ReaderTranslationCacheRow,
+          PrefetchHooks Function()
+        > {
+  $$ReaderTranslationCacheTableTableManager(
+    _$FushiDatabase db,
+    $ReaderTranslationCacheTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$ReaderTranslationCacheTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$ReaderTranslationCacheTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$ReaderTranslationCacheTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> bookKey = const Value.absent(),
+                Value<String> engine = const Value.absent(),
+                Value<String> targetLanguage = const Value.absent(),
+                Value<String> sourceKey = const Value.absent(),
+                Value<String> translatedText = const Value.absent(),
+                Value<int> updatedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => ReaderTranslationCacheCompanion(
+                bookKey: bookKey,
+                engine: engine,
+                targetLanguage: targetLanguage,
+                sourceKey: sourceKey,
+                translatedText: translatedText,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String bookKey,
+                required String engine,
+                required String targetLanguage,
+                required String sourceKey,
+                required String translatedText,
+                required int updatedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => ReaderTranslationCacheCompanion.insert(
+                bookKey: bookKey,
+                engine: engine,
+                targetLanguage: targetLanguage,
+                sourceKey: sourceKey,
+                translatedText: translatedText,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$ReaderTranslationCacheTableProcessedTableManager =
+    ProcessedTableManager<
+      _$FushiDatabase,
+      $ReaderTranslationCacheTable,
+      ReaderTranslationCacheRow,
+      $$ReaderTranslationCacheTableFilterComposer,
+      $$ReaderTranslationCacheTableOrderingComposer,
+      $$ReaderTranslationCacheTableAnnotationComposer,
+      $$ReaderTranslationCacheTableCreateCompanionBuilder,
+      $$ReaderTranslationCacheTableUpdateCompanionBuilder,
+      (
+        ReaderTranslationCacheRow,
+        BaseReferences<
+          _$FushiDatabase,
+          $ReaderTranslationCacheTable,
+          ReaderTranslationCacheRow
+        >,
+      ),
+      ReaderTranslationCacheRow,
+      PrefetchHooks Function()
+    >;
 
 class $FushiDatabaseManager {
   final _$FushiDatabase _db;
@@ -127096,4 +127791,9 @@ class $FushiDatabaseManager {
       $$AiAgentActionsTableTableManager(_db, _db.aiAgentActions);
   $$RemoteAudioBindingsTableTableManager get remoteAudioBindings =>
       $$RemoteAudioBindingsTableTableManager(_db, _db.remoteAudioBindings);
+  $$ReaderTranslationCacheTableTableManager get readerTranslationCache =>
+      $$ReaderTranslationCacheTableTableManager(
+        _db,
+        _db.readerTranslationCache,
+      );
 }
