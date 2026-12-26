@@ -113,6 +113,33 @@ class TtsSynthesisScheduler {
   int? _failedIndex;
   bool _disposed = false;
 
+  /// 后台章节语音缓冲区间 [start, end]（全书句索引，含端点）。
+  ///
+  /// 与播放器预取共享同一并发池，优先级低于 [_demanded] 与 lookahead 窗口；
+  /// 结果直接落盘 [TtsAudioCache]，播放器回翻到旧章时 `ensure` 经 `obtain`
+  /// 命中磁盘缓存，无需重新合成。[setCursor] 不打断缓冲在途合成。
+  int? _bufferStart;
+  int _bufferEnd = -1;
+  int _bufferCursor = 0;
+  final Set<int> _bufferFailed = <int>{};
+
+  bool _inBuffer(int index) =>
+      _bufferStart != null && index >= _bufferStart! && index <= _bufferEnd;
+
+  /// 设定后台缓冲区间（例如「当前章 + 后两章」）。换章时向前滑动窗口。
+  /// 已落盘的句子由 [TtsAudioCache.obtain] 直接命中，不重复请求合成引擎。
+  void setChapterBufferRange(int start, int end) {
+    if (_disposed || _texts.isEmpty) return;
+    final int s = start.clamp(0, _texts.length - 1);
+    final int e = end.clamp(s, _texts.length - 1);
+    if (_bufferStart == s && _bufferEnd == e) return;
+    _bufferStart = s;
+    _bufferEnd = e;
+    _bufferCursor = s;
+    _bufferFailed.clear();
+    _pump();
+  }
+
   int get length => _texts.length;
   int get cursor => _cursor;
   Stream<TtsSegmentEvent> get events => _events.stream;
@@ -173,7 +200,10 @@ class TtsSynthesisScheduler {
       }
     }
     for (final MapEntry<int, TtsCancelToken> e in _inFlight.entries.toList()) {
-      if (!_demanded.contains(e.key) && !_inWindow(e.key, slack: 1)) {
+      // 章节缓冲在途合成不随播放位置取消：用户跳走也要继续把窗口内语音落盘。
+      if (!_demanded.contains(e.key) &&
+          !_inWindow(e.key, slack: 1) &&
+          !_inBuffer(e.key)) {
         e.value.cancel();
       }
     }
@@ -217,6 +247,19 @@ class TtsSynthesisScheduler {
         continue;
       }
       return i;
+    }
+    // 播放器窗口都满足了，再按顺序推进章节缓冲。
+    if (_bufferStart != null) {
+      for (int i = _bufferCursor; i <= _bufferEnd; i++) {
+        if (_ready.containsKey(i) ||
+            _inFlight.containsKey(i) ||
+            _bufferFailed.contains(i) ||
+            _prefetchFailed.containsKey(i)) {
+          continue;
+        }
+        _bufferCursor = i + 1;
+        return i;
+      }
     }
     return null;
   }
@@ -267,6 +310,9 @@ class TtsSynthesisScheduler {
         TtsFailure(TtsFailureCode.badResponse, error.runtimeType.toString()),
       );
     } finally {
+      if (_bufferStart != null && index == _bufferCursor) {
+        _bufferCursor = index + 1;
+      }
       if (identical(_inFlight[index], token)) _inFlight.remove(index);
       _pump();
     }
@@ -277,6 +323,13 @@ class TtsSynthesisScheduler {
       _failure ??= failure;
       _failedIndex ??= index;
       _events.add(TtsSegmentFailed(index, failure));
+      return;
+    }
+    // 章节缓冲的单句失败不暂停整个缓冲队列（否则一句失败就卡死后面两章）；
+    // 播放器真要到那一句时 ensure 会把它重新登记为 demanded 再试。
+    if (_inBuffer(index)) {
+      _bufferFailed.add(index);
+      _events.add(TtsSegmentFailed(index, failure, blocking: false));
       return;
     }
     _prefetchFailed[index] = failure;

@@ -130,7 +130,8 @@ class TtsReadAlong extends ChangeNotifier {
        _scheduler = scheduler,
        _store = store,
        _cache = cache,
-       _host = host;
+       _host = host,
+       _chapterRanges = _computeChapterRanges(plan);
 
   /// 不经有声书会话、不挂播放器的会话，只给测试驱动「换声音」的调度部分。
   @visibleForTesting
@@ -216,6 +217,28 @@ class TtsReadAlong extends ChangeNotifier {
   final TtsPresetStore _store;
   final TtsAudioCache _cache;
   final TtsHost _host;
+
+  /// 每个章节在全书句数组中的 [start, end]（含端点），按首次出现顺序。
+  /// 供「当前章 + 后两章」语音缓冲滑窗使用。
+  final Map<int, ({int start, int end})> _chapterRanges;
+
+  /// 向后缓冲几章的语音（当前章 + 后两章）。
+  static const int kChapterBufferAhead = 2;
+
+  static Map<int, ({int start, int end})> _computeChapterRanges(
+    TtsBookPlan plan,
+  ) {
+    final Map<int, ({int start, int end})> out =
+        <int, ({int start, int end})>{};
+    for (int i = 0; i < plan.length; i++) {
+      final int section = plan.sentences[i].section;
+      final ({int start, int end})? prev = out[section];
+      out[section] = prev == null
+          ? (start: i, end: i)
+          : (start: prev.start, end: i);
+    }
+    return out;
+  }
 
   /// 换声音串行化：连点两个声音时第二次要等第一次的播放源替换落定。
   Future<void> _switchTail = Future<void>.value();
@@ -344,6 +367,7 @@ class TtsReadAlong extends ChangeNotifier {
     }
     readAlong._attach(controller);
     scheduler.setCursor(start.index);
+    readAlong._updateChapterBuffer(start.index);
     if (start.offsetMs > 0 || !autoplay) {
       await controller.restoreToFileOffset(
         fileIndex: start.index,
@@ -616,6 +640,7 @@ class TtsReadAlong extends ChangeNotifier {
       scheduler
         ..setCursor(index)
         ..setLookahead(oldScheduler.lookahead);
+      _updateChapterBuffer(index);
 
       // 旧声音的真实时长不再适用：退回估计值，新声音一句句合成完再校正。
       for (int i = 0; i < cues.length; i++) {
@@ -656,6 +681,7 @@ class TtsReadAlong extends ChangeNotifier {
     _updateLookahead(c);
     if (index != null && index != _scheduler.cursor) {
       _scheduler.setCursor(index);
+      _updateChapterBuffer(index);
       // 失败停在某句时用户跳到了别的句子：那是显式离开失败句，调度继续合成新位置
       // （失败句本身不被跳过——回到它时会重新请求）。
       final int? failed = _scheduler.failedIndex;
@@ -703,6 +729,24 @@ class TtsReadAlong extends ChangeNotifier {
   static const Duration kSentenceAudioEnsureTimeout = Duration(seconds: 20);
   static const int _kMinLookahead = 3;
   static const int _kMaxLookahead = 60;
+
+  /// 把后台语音缓冲窗口滑到「当前章 + 后两章」。
+  ///
+  /// 合成结果直接落盘到 [TtsAudioCache]（按音色身份 + 合成文本做 key），
+  /// 回翻到已经缓冲过的章节时 `TtsSentenceAudioSource` 请求会命中磁盘缓存，
+  /// 不必重新合成；换章时窗口随播放位置前移。已落盘的句子由缓存跳过，不重复请求。
+  void _updateChapterBuffer(int sentenceIndex) {
+    if (sentenceIndex < 0 || sentenceIndex >= plan.length) return;
+    final int section = plan.sentences[sentenceIndex].section;
+    final List<int> sections = _chapterRanges.keys.toList();
+    final int pos = sections.indexOf(section);
+    if (pos < 0) return;
+    final int start = _chapterRanges[section]!.start;
+    final int targetSection =
+        sections[(pos + kChapterBufferAhead).clamp(0, sections.length - 1)];
+    final int end = _chapterRanges[targetSection]!.end;
+    _scheduler.setChapterBufferRange(start, end);
+  }
 
   void _updateLookahead(AudiobookPlayerController c) {
     final double speed = c.speed > 0 ? c.speed : 1.0;

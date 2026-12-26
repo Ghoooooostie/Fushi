@@ -467,6 +467,51 @@ void main() {
     expect(cache.isPinned(s.keyOf(0)), isFalse);
     expect(s.readyAudio(0), isNull);
   });
+
+  group('章节语音缓冲（当前章 + 后两章）', () {
+    test('缓冲区间落盘，setCursor 不打断，回翻时新调度器直接命中磁盘缓存', () async {
+      provider = FakeTtsProvider(maxConcurrency: 2)..gateAll = true;
+      final TtsSynthesisScheduler s = make(count: 12, lookahead: 1);
+      s.setCursor(0);
+      s.setChapterBufferRange(0, 8);
+      await waitFor(() => provider.calls.length == 2);
+      expect(provider.calls.toSet(), <String>{'t0', 't1'});
+      // 播放位置跳到远端：缓冲在途合成不得被取消。
+      s.setCursor(10);
+      for (int i = 0; i <= 11; i++) {
+        provider.release('t$i');
+      }
+      await waitFor(() => provider.calls.length >= 10);
+      await settle();
+      for (int i = 0; i <= 8; i++) {
+        expect(
+          File(s.audioPathOf(i)).existsSync(),
+          isTrue,
+          reason: '第 $i 句应已落盘',
+        );
+      }
+      // 回翻旧章：换一个调度器实例（内存 _ready 为空）也能直接命中磁盘缓存。
+      provider.calls.clear();
+      final TtsSynthesisScheduler reopened = make(count: 12, lookahead: 0);
+      final TtsCachedAudio hit = await reopened.ensure(3);
+      expect(hit.path, reopened.audioPathOf(3));
+      expect(provider.calls, isEmpty);
+    });
+
+    test('缓冲单句失败不卡住后续句，也不暂停播放器预取', () async {
+      provider = FakeTtsProvider();
+      provider.failing.add('t2');
+      final TtsSynthesisScheduler s = make(count: 8, lookahead: 0);
+      s.setChapterBufferRange(0, 5);
+      await waitFor(() => provider.calls.contains('t5'));
+      await settle();
+      expect(File(s.audioPathOf(0)).existsSync(), isTrue);
+      expect(File(s.audioPathOf(1)).existsSync(), isTrue);
+      expect(File(s.audioPathOf(2)).existsSync(), isFalse);
+      expect(File(s.audioPathOf(3)).existsSync(), isTrue);
+      expect(File(s.audioPathOf(5)).existsSync(), isTrue);
+    });
+  });
 }
 
 class _ThrowingProvider extends FakeTtsProvider {
