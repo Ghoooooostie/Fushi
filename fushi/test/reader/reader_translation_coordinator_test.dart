@@ -37,6 +37,8 @@ class _Harness {
       // 只有专门测「连续失败拉长间隔」的那一条才打开（[throttled]）。
       minRequestInterval: throttled ? kMinRequestInterval : Duration.zero,
       maxRequestInterval: throttled ? kMaxRequestInterval : Duration.zero,
+      // 预取默认 2.5s 慢节流，单测里同样关掉，只有专门测限流退避的用例才需要真实时钟。
+      prefetchMinInterval: throttled ? kPrefetchMinRequestInterval : Duration.zero,
       now: () => manualClock ? _now : DateTime.now(),
     );
     coordinator.onPersist = (String sourceKey, String translatedText) {
@@ -474,6 +476,35 @@ void main() {
       h.complete('当前', '译当前');
       await settle();
       expect(h.calls, <String>['A', '当前', 'B']);
+    });
+
+    test('预取遇 403 后退避暂停，可见段照常翻译，到期后预取自动重试', () async {
+      final _Harness h = _Harness(manualClock: true);
+      h.nextFailure = const ReaderTranslationFailure('http_403');
+      await h.coordinator.enqueuePrefetch(<ReaderTranslationTarget>[
+        ReaderTranslationTarget(id: 'pf-1', text: '后章A', prefetch: true),
+      ]);
+      await settle();
+
+      expect(h.outcomeFor('pf-1')?.failureCode, 'http_403');
+      expect(h.coordinator.hasPendingPrefetchRetry, isTrue);
+      expect(h.coordinator.hasPendingRetry, isFalse);
+
+      // 退避期内可见段不受影响。
+      await h.coordinator.enqueue(<ReaderTranslationTarget>[_t('v1', '当前')]);
+      await settle();
+      expect(h.complete('当前', '译当前'), isTrue);
+      await settle();
+      expect(h.outcomeFor('v1')?.translatedText, '译当前');
+
+      // 退避与冷却到期后，flushRetries 把预取段补回来。
+      h.advance(const Duration(seconds: 31));
+      expect(await h.coordinator.flushRetries(), 1);
+      await settle();
+      expect(h.complete('后章A', '译A'), isTrue);
+      await settle();
+      expect(h.persisted['后章A'], '译A');
+      expect(h.coordinator.hasPendingPrefetchRetry, isFalse);
     });
   });
 }

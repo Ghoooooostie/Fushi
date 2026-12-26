@@ -273,6 +273,10 @@ class ReaderTranslationScheduler {
   /// 端点越快恢复回来得越早。
   void _scheduleRetryFlush() {
     if (!enabled || _retryTimer != null) return;
+    if (!_coordinator.hasPendingRetry &&
+        !_coordinator.hasPendingPrefetchRetry) {
+      return;
+    }
     final DateTime now = DateTime.now();
     Duration delay = retryPoll;
     final DateTime? next = _coordinator.nextRetryAt;
@@ -286,7 +290,10 @@ class ReaderTranslationScheduler {
   Future<void> _runRetryFlush() async {
     _retryTimer = null;
     if (!enabled) return;
-    if (!_coordinator.hasPendingRetry) return;
+    if (!_coordinator.hasPendingRetry &&
+        !_coordinator.hasPendingPrefetchRetry) {
+      return;
+    }
     final int requeued = await _coordinator.flushRetries();
     // 真机取证锚点：这一段是「失败之后自己站起来」的那一跳。日志里出现
     // `retry requeued=N` 就说明不是靠用户滚动触发的，是调度器自己把冷却到期的
@@ -351,6 +358,8 @@ class ReaderTranslationScheduler {
         'id=${outcome.targetId} code=${outcome.failureCode ?? '-'} '
         'engine=${_engineId.storageValue}',
       );
+      // 预取失败进了独立重试池，也要挂上自主重试轮询；限流退避结束后自动补译。
+      if (outcome.failureCode != null) _scheduleRetryFlush();
       return;
     }
     final String? translated = outcome.translatedText;
@@ -373,12 +382,20 @@ class ReaderTranslationScheduler {
       '[fushi-translation] ok id=${outcome.targetId} '
       'chars=${translated.length} engine=${_engineId.storageValue}',
     );
-    await _evaluate(
-      ReaderTranslationScripts.applyTranslationInvocation(
-        outcome.targetId,
-        translated,
-      ),
-    );
+    // 按正文文本回填，绝不按 ft-N 这类重建后会漂移的临时 id：
+    // 阅读器重排版（reloadWithCurrentSettings）会重建 DOM 并重置 seq，
+    // 旧 id 会指向另一段，按 id 回填正是「译文和段落对不上」的根因。
+    final String? sourceKey = outcome.sourceKey;
+    final String invocation = sourceKey != null && sourceKey.isNotEmpty
+        ? ReaderTranslationScripts.applyTranslationByTextInvocation(
+            sourceKey,
+            translated,
+          )
+        : ReaderTranslationScripts.applyTranslationInvocation(
+            outcome.targetId,
+            translated,
+          );
+    await _evaluate(invocation);
   }
 
   /// 持久化一段译文。DB 写失败静默：内存缓存已经命中，不影响本次阅读。

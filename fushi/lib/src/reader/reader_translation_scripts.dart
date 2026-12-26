@@ -239,6 +239,22 @@ if (!window.fushiTranslation) {
         return applyTranslationOne(id, text);
       },
 
+      // 按归一化正文回填译文：跨文档重建 / 重排版后，data-fushi-translation-id
+      // 会被重新分配（ft-1 可能指向完全不同的段落），按 id 回填会把译文插错段。
+      // 正文文本才是段落的稳定身份，与 Dart 侧 cacheKeyFor 同口径。
+      applyTranslationByText: function(key, text) {
+        if (!key) return false;
+        var list = candidates(document.body);
+        for (var i = 0; i < list.length; i++) {
+          var el = list[i];
+          if (el.getAttribute(DONE_ATTR)) continue;
+          var normalized = (el.textContent || '').trim().replace(/\s+/g, ' ');
+          if (normalized !== key) continue;
+          return applyTranslationOne(ensureId(el), text);
+        }
+        return false;
+      },
+
       // 批量回填已缓存译文：回翻旧章 / 重进阅读器时，DOM 是新重建的，
       // 若只靠滚动逐屏扫描要等 350ms 防抖 + 每屏 12 段慢慢回填。这里一次 eval
       // 把当前文档里所有命中缓存的段落全插上，已读内容立刻可读。
@@ -313,6 +329,16 @@ class ReaderTranslationScripts {
       '(window.fushiTranslation && '
       'typeof window.fushiTranslation.applyTranslation === "function") '
       '? window.fushiTranslation.applyTranslation(${_literal(targetId)}, '
+      '${_literal(text)}) : false';
+
+  /// 按归一化正文回填译文，避免重排版后 id 漂移导致插错段。
+  static String applyTranslationByTextInvocation(
+    String sourceKey,
+    String text,
+  ) =>
+      '(window.fushiTranslation && '
+      'typeof window.fushiTranslation.applyTranslationByText === "function") '
+      '? window.fushiTranslation.applyTranslationByText(${_literal(sourceKey)}, '
       '${_literal(text)}) : false';
 
   /// 一次性把 {归一化正文: 译文} 里命中的段落全回填到当前文档。

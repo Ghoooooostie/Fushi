@@ -260,6 +260,18 @@ const List<AiProviderPreset> kAiProviderPresets = <AiProviderPreset>[
     requiresApiKey: false,
     isLocal: true,
   ),
+
+  /// 本机 Termux wb2api 网关的国际免费 DeepSeek（魔译 translate 的「16·WB·际DS4.1」档案）。
+  /// 只带地址与模型名，网关 API Key 由用户在设置里填、不进仓库。
+  AiProviderPreset(
+    id: 'wb2api-global-deepseek',
+    displayName: '本机网关·国际 DeepSeek V4.1 Flash（免费）',
+    protocol: AiWireProtocol.openAiCompatible,
+    baseUrl: 'http://127.0.0.1:7863/v1',
+    suggestedModel: 'global:deepseek-v4.1-flash',
+    requiresApiKey: true,
+    isLocal: true,
+  ),
   AiProviderPreset(
     id: kAiCustomPresetId,
     displayName: '自定义（OpenAI 兼容）',

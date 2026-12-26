@@ -143,7 +143,7 @@ void main() {
       expect(engine.translated, <String>['原文段落']);
       final Iterable<String> applied = web.callsContaining('applyTranslation');
       expect(applied, hasLength(1));
-      expect(applied.single, contains('p1'));
+      expect(applied.single, contains('原文段落'));
       expect(applied.single, contains('这是译文'));
     });
 
@@ -192,7 +192,7 @@ void main() {
       expect(engine.attempts, greaterThan(1), reason: '失败段被自动重排');
       final Iterable<String> applied = web.callsContaining('applyTranslation');
       expect(applied, hasLength(1));
-      expect(applied.single, contains('p1'));
+      expect(applied.single, contains('原文段落'));
     });
 
     test('换章之后不再对旧文档的重试段落发请求', () async {

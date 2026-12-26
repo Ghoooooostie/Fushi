@@ -139,6 +139,23 @@ const Duration kMinRequestInterval = Duration(milliseconds: 800);
 /// 恢复了用户也要干等。
 const Duration kMaxRequestInterval = Duration(seconds: 8);
 
+/// 后台章节预取的最小请求间隔。预取不面向当前屏、没有即时性诉求，故意比可见段
+/// 慢得多（2.5s/段 ≈ 24 段/分钟），主动远离网页翻译端点的速率红线；实测
+/// 800ms/段连打约 64 段就会触发 http_403。
+const Duration kPrefetchMinRequestInterval = Duration(milliseconds: 2500);
+
+/// 命中限流（429 / 403 / rate_limited）后预取暂停的起始时长，按 30s → 60s → 120s
+/// 递增；暂停期间可见段仍可正常翻译，只有后台预取让路。
+const Duration kPrefetchRateLimitBackoff = Duration(seconds: 30);
+const Duration kPrefetchRateLimitBackoffCap = Duration(seconds: 120);
+
+/// 是否属于端点限流 / 过载类失败，需要主动放慢而不是继续按原速率打。
+bool isReaderTranslationRateLimit(String code) =>
+    code == 'http_429' ||
+    code == 'http_403' ||
+    code == 'rate_limited' ||
+    code == 'timeout';
+
 /// 段落队列调度器。
 class ReaderTranslationCoordinator {
   ReaderTranslationCoordinator({
@@ -148,6 +165,8 @@ class ReaderTranslationCoordinator {
     this.cooldown = defaultReaderTranslationCooldown,
     this.minRequestInterval = kMinRequestInterval,
     this.maxRequestInterval = kMaxRequestInterval,
+    this.prefetchMinInterval = kPrefetchMinRequestInterval,
+    this.rateLimitBackoff = kPrefetchRateLimitBackoff,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
 
@@ -211,6 +230,22 @@ class ReaderTranslationCoordinator {
   /// 连续失败时节流的上限：再慢也不越过这道线，否则端点恢复了用户也要干等。
   final Duration maxRequestInterval;
 
+  /// 后台预取段的最小请求间隔（默认 2.5s，见 [kPrefetchMinRequestInterval]）。
+  final Duration prefetchMinInterval;
+
+  /// 命中限流后预取暂停的起始时长，可按 2 的幂退避到 [kPrefetchRateLimitBackoffCap]。
+  final Duration rateLimitBackoff;
+
+  /// 后台预取段独立的失败重试池。与可见段的 [_failed] 分开，避免预取失败污染
+  /// 当前屏的冷却阶梯 / 自主重试轮询，同时让限流恢复后预取能自己补回来。
+  final Map<String, _FailedEntry> _prefetchFailed = <String, _FailedEntry>{};
+
+  /// 限流时预取暂停到此为止；可见段不受影响，仍按正常节流推进。
+  DateTime? _prefetchPausedUntil;
+
+  /// 连续限流次数（成功即清零），用于 30s → 60s → 120s 退避。
+  int _rateLimitStreak = 0;
+
   /// 上次真正发出请求的时刻，用于节流。
   DateTime? _lastRequestAt;
 
@@ -231,12 +266,19 @@ class ReaderTranslationCoordinator {
   bool get hasPendingRetry =>
       _failed.values.any((_FailedEntry e) => !e.requeued);
 
+  /// 后台预取段是否还有等着重试的（独立于可见段失败池）。
+  bool get hasPendingPrefetchRetry =>
+      _prefetchFailed.values.any((_FailedEntry e) => !e.requeued);
+
   /// 下一次重试可以开始的时刻。没有待重试段落时为 null。
   ///
   /// 调用方（scheduler）据此安排定时器：到点了自然就来重排，**不需要用户再去滚一下**。
   DateTime? get nextRetryAt {
     DateTime? earliest;
-    for (final _FailedEntry entry in _failed.values) {
+    for (final _FailedEntry entry in [
+      ..._failed.values,
+      ..._prefetchFailed.values,
+    ]) {
       if (entry.requeued) continue;
       final DateTime at = entry.nextAttemptAt;
       if (earliest == null || at.isBefore(earliest)) earliest = at;
@@ -332,7 +374,8 @@ class ReaderTranslationCoordinator {
       if (_queuedIds.contains(target.id) || _inFlightIds.contains(target.id)) {
         continue;
       }
-      if (_failed.containsKey(target.id)) continue;
+      final _FailedEntry? cooling = _prefetchFailed[target.id];
+      if (cooling != null && !cooling.requeued) continue;
       if (peekCache(target.text) != null) continue;
       _queuedIds.add(target.id);
       _queue.add(target);
@@ -368,19 +411,26 @@ class ReaderTranslationCoordinator {
   /// 由 scheduler 在定时器到点时调用（失败的那一刻就算好下一次时刻）。把重排放在
   /// 这里而不是等下一次滚动——用户可能只是停着读，这一屏失败的那几段要自己回来。
   Future<int> flushRetries() async {
-    if (_failed.isEmpty) return 0;
     final DateTime now = _now();
     final List<ReaderTranslationTarget> due = <ReaderTranslationTarget>[];
+    final List<ReaderTranslationTarget> duePrefetch =
+        <ReaderTranslationTarget>[];
     for (final _FailedEntry entry in _failed.values) {
       if (entry.requeued || entry.nextAttemptAt.isAfter(now)) continue;
       entry.requeued = true;
       due.add(entry.target);
     }
-    if (due.isEmpty) return 0;
+    for (final _FailedEntry entry in _prefetchFailed.values) {
+      if (entry.requeued || entry.nextAttemptAt.isAfter(now)) continue;
+      entry.requeued = true;
+      duePrefetch.add(entry.target);
+    }
+    if (due.isEmpty && duePrefetch.isEmpty) return 0;
     // 条目**留在池里**（只是标了已重排）：累计失败次数要靠它带给下一次尝试，冷却阶梯
     // 才不会每次重排都从 2s 从头开始。真正出队那一刻由 `_drain` 摘掉。
-    await enqueue(due);
-    return due.length;
+    if (due.isNotEmpty) await enqueue(due);
+    if (duePrefetch.isNotEmpty) await enqueuePrefetch(duePrefetch);
+    return due.length + duePrefetch.length;
   }
 
   /// 换章 / 重排：作废队列与在途请求。
@@ -394,6 +444,9 @@ class ReaderTranslationCoordinator {
     _queue.clear();
     _queuedIds.clear();
     _failed.clear();
+    _prefetchFailed.clear();
+    _prefetchPausedUntil = null;
+    _rateLimitStreak = 0;
     if (!keepFailed) {
       _consecutiveFailures = 0;
     }
@@ -411,7 +464,26 @@ class ReaderTranslationCoordinator {
     try {
       while (_queue.isNotEmpty) {
         final int ownGeneration = _generation;
-        final ReaderTranslationTarget target = _queue.removeAt(0);
+        // 命中限流后后台预取让路：可见段仍可正常翻译，只有预取暂停到退避截止时刻。
+        int takeIndex = 0;
+        final DateTime? pausedUntil = _prefetchPausedUntil;
+        if (pausedUntil != null && _now().isBefore(pausedUntil)) {
+          final int urgent = _queue.indexWhere(
+            (ReaderTranslationTarget t) => !t.prefetch,
+          );
+          if (urgent >= 0) {
+            takeIndex = urgent;
+          } else {
+            await Future<void>.delayed(pausedUntil.difference(_now()));
+            if (ownGeneration != _generation) continue;
+            if (_queue.isEmpty) break;
+            final int urgentAfter = _queue.indexWhere(
+              (ReaderTranslationTarget t) => !t.prefetch,
+            );
+            takeIndex = urgentAfter >= 0 ? urgentAfter : 0;
+          }
+        }
+        final ReaderTranslationTarget target = _queue.removeAt(takeIndex);
         _queuedIds.remove(target.id);
         _inFlightIds.add(target.id);
 
@@ -419,15 +491,21 @@ class ReaderTranslationCoordinator {
         String? failureCode;
         // 这一段此前失败过的次数：成功的一方开局是 0，重试的一方带着旧账进来，
         // 这样「第 N 次失败」的冷却阶梯是跨重试累积的，不会每次重排都从头开始。
-        final int previousAttempts = _failed.remove(target.id)?.attempts ?? 0;
+        final Map<String, _FailedEntry> failurePool = target.prefetch
+            ? _prefetchFailed
+            : _failed;
+        final int previousAttempts =
+            failurePool.remove(target.id)?.attempts ?? 0;
         try {
-          // 节流：确保距上次请求至少 [requestInterval]，避免瞬间打爆彩云的速率限制
-          // （用户反馈「是不是翻译太快了」即此——太快会触发限流失败，后续段段失败、
-          // 整章不翻）。连续失败时间隔逐级拉长，端点缓过来之前不去添乱。
+          // 节流：可见段用 [requestInterval]，后台预取用更慢的 [prefetchMinInterval]
+          // 主动远离端点速率红线；连续失败时两者都按 requestInterval 逐级拉长。
           final DateTime now = _now();
           if (_lastRequestAt != null) {
             final Duration since = now.difference(_lastRequestAt!);
-            final Duration interval = requestInterval;
+            Duration interval = requestInterval;
+            if (target.prefetch && interval < prefetchMinInterval) {
+              interval = prefetchMinInterval;
+            }
             if (since < interval) {
               await Future.delayed(interval - since);
             }
@@ -459,6 +537,8 @@ class ReaderTranslationCoordinator {
         final String key = cacheKeyFor(target.text);
         if (translated != null && translated.trim().isNotEmpty) {
           _consecutiveFailures = 0;
+          _rateLimitStreak = 0;
+          _prefetchPausedUntil = null;
           _remember(target.text, translated);
           onPersist?.call(key, translated);
           if (ownGeneration != _generation) continue;
@@ -473,9 +553,34 @@ class ReaderTranslationCoordinator {
         } else {
           final String code = failureCode ?? 'empty_response';
           if (target.prefetch) {
-            // 预取是尽力而为：不进失败池、不触发自主重试，换章 / 重开这本书时
-            // 由窗口重新排入即可，避免几百段预取失败把重试池和轮询撑爆。
+            // 预取段同样进独立重试池，但共享限流退避：遇到 429/403 时后台整体
+            // 暂停 30s → 60s → 120s，让端点先缓过来，再按冷却阶梯把失败段补回来。
             _consecutiveFailures++;
+            if (isReaderTranslationRateLimit(code)) {
+              _rateLimitStreak++;
+              final int shift = _rateLimitStreak - 1 > 3
+                  ? 3
+                  : _rateLimitStreak - 1;
+              Duration backoff = rateLimitBackoff * (1 << shift);
+              if (backoff > kPrefetchRateLimitBackoffCap) {
+                backoff = kPrefetchRateLimitBackoffCap;
+              }
+              _prefetchPausedUntil = _now().add(backoff);
+            }
+            final int attempts = previousAttempts + 1;
+            _prefetchFailed[target.id] = _FailedEntry(
+              target: target,
+              attempts: attempts,
+              nextAttemptAt: _now().add(cooldown(code, attempts)),
+            );
+            if (_prefetchFailed.length > _maxFailedEntries) {
+              final List<String> oldest = _prefetchFailed.keys
+                  .take(_prefetchFailed.length - _maxFailedEntries)
+                  .toList(growable: false);
+              for (final String id in oldest) {
+                _prefetchFailed.remove(id);
+              }
+            }
             if (ownGeneration != _generation) continue;
             _emit(
               ReaderTranslationOutcome.failure(

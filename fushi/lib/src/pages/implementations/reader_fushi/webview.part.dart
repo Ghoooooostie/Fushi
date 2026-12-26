@@ -601,21 +601,32 @@ extension _ReaderWebView on _ReaderFushiPageState {
     );
   }
 
-  /// 段落对照翻译的章节预取窗口：当前章之后 [ReaderTranslationScheduler.prefetchChapters]
-  /// 章（默认 2 章）的正文段落提前进翻译队列；换章时 [_onRestoreComplete] 重跑本方法，
-  /// 窗口随之向后滑动，此前已译出的段落由持久化缓存兜住，回翻随时可看。
+  /// 段落对照翻译的缓冲窗口：**当前章剩余段落 + 之后两章**（[ReaderTranslationScheduler.prefetchChapters]
+  /// = 2）全部提前进翻译队列；换章时 [_onRestoreComplete] 重跑本方法，窗口随之向后滑动，
+  /// 此前已译出的段落由持久化缓存兜住，回翻随时可看。
   ///
-  /// 预取段在协调层排在当前可见段之后，靠 800ms 节流在后台慢慢完成，不会抢正在读的
-  /// 那一屏；读盘 + 解析 + 净化都走异步，不占恢复帧。
+  /// 当前章必须包含在内：用户停留不动时，下一屏要翻的正是当前章后半段，只预取 +1/+2
+  /// 会导致「停了很久，往后翻还是没译文」。可见段在协调层始终插队排在所有预取段之前，
+  /// 靠 800ms 节流在后台慢慢完成，不会抢正在读的那一屏；读盘 + 解析都走异步，不占恢复帧。
   void _scheduleTranslationChapterPrefetch() {
     final ReaderTranslationScheduler? scheduler = _translation;
     final EpubBook? book = _book;
     if (scheduler == null || !scheduler.enabled || book == null) return;
-    for (int delta = 1; delta <= scheduler.prefetchChapters; delta++) {
+    unawaited(_prefetchTranslationWindow(scheduler, book));
+  }
+
+  /// 按 当前章 → +1 → +2 的顺序逐章入队（await 而非并发），保证队列 FIFO 顺序
+  /// 与阅读方向一致；换章 / 关闭翻译时由 [_loadChapterTranslationParagraphs] 的代际守卫中止。
+  Future<void> _prefetchTranslationWindow(
+    ReaderTranslationScheduler scheduler,
+    EpubBook book,
+  ) async {
+    for (int delta = 0; delta <= scheduler.prefetchChapters; delta++) {
       final int index = _currentChapter + delta;
       if (index >= book.chapters.length) break;
+      if (!mounted || _translation != scheduler || !scheduler.enabled) return;
       if (book.chapters[index].isNav) continue;
-      unawaited(_prefetchChapterTranslationTargets(index));
+      await _prefetchChapterTranslationTargets(index);
     }
   }
 
