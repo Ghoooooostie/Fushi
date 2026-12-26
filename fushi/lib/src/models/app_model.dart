@@ -960,9 +960,10 @@ class AppModel with ChangeNotifier {
       // （与 client 下载远端视频落点一致，AppPaths.remoteVideosDirectory 同目录）。
       uploadedVideoRoot: Directory('${appDirectory.path}/remote_videos'),
       // 上传视频封面 best-effort 抽帧（桌面 ffmpeg；移动端无则留空占位）。
-      extractVideoCover:
-          ({required String videoPath, required String bookUid}) =>
-              extractVideoCover(videoPath: videoPath, bookUid: bookUid),
+      extractVideoCover: ({
+        required String videoPath,
+        required String bookUid,
+      }) => extractVideoCover(videoPath: videoPath, bookUid: bookUid),
       removeLocalAudioEntry: (String displayName) async {
         // 按 displayName 在 LocalAudioManager 中找到对应 index 并删除。
         // LocalAudioManager.remove(int) 删除 DB 文件 + 从 prefs 移出 + 推 native。
@@ -1009,12 +1010,10 @@ class AppModel with ChangeNotifier {
   /// [DeletionPromptPrompter]。删除应用与基线推进在 prompter 内完成。
   void presentDeletionCandidates(SyncRunReport report, SyncBackend backend) {
     if (report.deletionCandidates.isEmpty) return;
-    _presentDeletionCandidatesAsync(report).catchError((
-      Object e,
-      StackTrace s,
-    ) {
-      debugPrint('[sync] deletion prompt failed: $e');
-    });
+    _presentDeletionCandidatesAsync(report)
+        .catchError((Object e, StackTrace s) {
+          debugPrint('[sync] deletion prompt failed: $e');
+        });
   }
 
   Future<void> _presentDeletionCandidatesAsync(SyncRunReport report) async {
@@ -1121,9 +1120,8 @@ class AppModel with ChangeNotifier {
                 );
             deletedVideoBook = deletedVideoBook || deleted;
           case SyncTombstoneKind.audiobook:
-            await AudiobookRepository(
-              database,
-            ).deleteAudiobook(c.itemKey, propagateDeletion: false);
+            await AudiobookRepository(database)
+                .deleteAudiobook(c.itemKey, propagateDeletion: false);
           case SyncTombstoneKind.srtbook:
             // 纯字幕书：itemKey = srt_books.uid。propagateDeletion 默认 false——
             // 消费远端删除标记时绝不回写墓碑，否则形成传播循环。
@@ -1147,9 +1145,8 @@ class AppModel with ChangeNotifier {
             }
           case SyncTombstoneKind.favoritesentence:
             // 按内容键取消收藏。默认写墓碑（本设备也需抑制第三设备并集复活，与源墓碑同键）。
-            await FavoriteSentenceRepository(
-              database,
-            ).removeByItemKey(c.itemKey);
+            await FavoriteSentenceRepository(database)
+                .removeByItemKey(c.itemKey);
           case SyncTombstoneKind.webhistory:
           case SyncTombstoneKind.webbookmark:
             // v128 浏览器历史 / 书签的删除只经聚合快照仲裁落地，从不产生删除确认候选
@@ -2591,9 +2588,9 @@ class AppModel with ChangeNotifier {
   /// 删除激活 profile 后回落），必在初始化之后。真要在初始化前被调到，`late` 抛
   /// 出来才是对的——静默返回 false =「判定成没装」= 不回插 = 正好重演本 bug 的
   /// 数据丢失，那是最不该选的失败模式。
-  bool isDictionaryInstalledOnDisk(String name) => Directory(
-    path.join(_dictionaryResourceDirectory.path, name),
-  ).existsSync();
+  bool isDictionaryInstalledOnDisk(String name) =>
+      Directory(path.join(_dictionaryResourceDirectory.path, name))
+          .existsSync();
 
   /// 互联「配置文件」搬运用的 [ProfileRepository]。
   ///
@@ -2958,14 +2955,16 @@ class AppModel with ChangeNotifier {
       // 引用导入（不复制）时路径是用户目录，不是默认落点：统一走
       // [_dictionaryDataDirectory]，避免「装载按引用路径、缓存按默认落点」错配。
       final p = _dictionaryDataDirectory(d).path;
-      entries.add(dictPathEntryOf(
-        type: d.type,
-        path: p,
-        exists: Directory(p).existsSync() && _dictDirMaterialized(p),
-        hidden: d.isHidden(JapaneseLanguage.instance),
-        metadata: d.metadata,
-        order: d.order,
-      ));
+      entries.add(
+        dictPathEntryOf(
+          type: d.type,
+          path: p,
+          exists: Directory(p).existsSync() && _dictDirMaterialized(p),
+          hidden: d.isHidden(JapaneseLanguage.instance),
+          metadata: d.metadata,
+          order: d.order,
+        ),
+      );
     }
     final b = bucketDictPaths(entries);
     // 排期而不是就地重建：这个回调挂在**每一次**词典元数据写入上（导入每本、
@@ -3172,32 +3171,21 @@ class AppModel with ChangeNotifier {
         ),
     ];
     final b = bucketDictPaths(entries);
-    // [DIAG-START] 临时诊断引用词典为何不装载（确认后删除）
-    debugPrint(
-      '[Fushi][DIAG] dictList=${dictList.length} existing=${existingDirs.length} '
-      'ready=${readyDirs.length} termBucket=${b.term.length}',
-    );
-    for (var i = 0; i < dictList.length; i++) {
-      final String rp = (dictList[i].resourcePath ?? '').trim();
-      if (rp.isEmpty) continue;
-      final String p = paths[i];
-      final bool ex = existsResults[i] && readyDirs.contains(p);
-      final bool hd = dictList[i].isHidden(JapaneseLanguage.instance);
-      debugPrint(
-        '[Fushi][DIAG] REF name=${dictList[i].name} exists=$ex hidden=$hd '
-        'ready=${readyDirs.contains(p)} inTerm=${b.term.contains(p)}',
-      );
-    }
-    // [DIAG-END]
     FushiDicts.scheduleTyped(
       termPaths: b.term,
       freqPaths: b.freq,
       pitchPaths: b.pitch,
       kanjiPaths: b.kanji,
     );
-    // 在这里就把它装完（而不是留给第一次查词）：启动期是有预算做这件事的地方，
-    // 而且分批让出后它不再阻塞首帧。
-    await FushiDicts.loadPendingAsync();
+    // 52 部词典的 addTermDict 是主 isolate 同步 FFI（整读 + mmap），启动期逐本
+    // 结算会连续吃掉首帧后的几十个渲染帧（实测冷启动 Skipped 182/173 帧）。
+    // 排期已就位，延后到首帧之后结算；若查词早于装载完成，FushiDicts 的同步
+    // 兜底会即时装载，结果等价。
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 500), () {
+        return FushiDicts.loadPendingAsync();
+      }),
+    );
   }
 
   List<DictionarySearchResult> get dictionaryHistory =>
@@ -6943,9 +6931,8 @@ class AppModel with ChangeNotifier {
 
   /// `/api/jobs` ASR 任务的 `videoId` → 本机视频文件（host 库）。
   Future<String?> _resolveHostVideoPath(String videoId) async {
-    final VideoBookRow? row = await VideoBookRepository(
-      database,
-    ).getByBookUid(videoId);
+    final VideoBookRow? row = await VideoBookRepository(database)
+        .getByBookUid(videoId);
     if (row == null) return null;
     // ASR 要读媒体字节：DVD title / 网络流 / .strm 没有本地媒体文件。
     return await hasLocalMediaFile(row.videoPath) ? row.videoPath : null;
@@ -7021,9 +7008,10 @@ class AppModel with ChangeNotifier {
     final VideoSubtitleRegistry subtitles = VideoSubtitleRegistry(
       subtitleProviders,
     );
-    final String configuredTmdbKey =
-        prefsRepo.getPref(kVideoScraperTmdbApiKeyPref, defaultValue: '')
-            as String;
+    final String configuredTmdbKey = prefsRepo.getPref(
+      kVideoScraperTmdbApiKeyPref,
+      defaultValue: '',
+    ) as String;
     final String preferredLanguage = prefsRepo.jimakuDefaultLanguage.trim();
     _videoSubtitleBackfillService = VideoSubtitleBackfillService(
       registry: subtitles,
@@ -8123,17 +8111,16 @@ class AppModel with ChangeNotifier {
     required Function() onImportSuccess,
     VoidCallback? onMemoryError,
     bool referenceOriginal = false,
-  }) =>
-      _dictImportManager.importFromDirectory(
-        directory: directory,
-        progressNotifier: progressNotifier,
-        countNotifier: countNotifier,
-        totalNotifier: totalNotifier,
-        onImportSuccess: onImportSuccess,
-        lowMemoryMode: lowMemoryMode,
-        onMemoryError: onMemoryError,
-        referenceOriginal: referenceOriginal,
-      );
+  }) => _dictImportManager.importFromDirectory(
+    directory: directory,
+    progressNotifier: progressNotifier,
+    countNotifier: countNotifier,
+    totalNotifier: totalNotifier,
+    onImportSuccess: onImportSuccess,
+    lowMemoryMode: lowMemoryMode,
+    onMemoryError: onMemoryError,
+    referenceOriginal: referenceOriginal,
+  );
 
   Future<void> importDictionary({
     required File file,
@@ -8464,8 +8451,7 @@ class AppModel with ChangeNotifier {
       await dictRepo.deleteDictionaryMeta(dictionary.name);
 
       final Directory dataDir = _dictionaryDataDirectory(dictionary);
-      if (dictionary.isReferenced &&
-          !_canDeleteReferencedDirectory(dataDir)) {
+      if (dictionary.isReferenced && !_canDeleteReferencedDirectory(dataDir)) {
         // 引用模式：这里本该删的是用户源目录，校验不过就只撤元数据、文件留着。
         // 不弹「删除失败」——app 侧确实已移除，弹失败是误导；落日志备查。
         ErrorLogService.instance.log(
@@ -10032,9 +10018,9 @@ class AppModel with ChangeNotifier {
   // 复习卡面外观（透传 prefsRepo）。可空读：prefs 未装配 = 模板默认外观。
   // 词频聚合不是卡面自己的设置，跟随查词的「词频聚合」叠上去（见
   // SrsCardAppearance.aggregateFrequency）。
-  SrsCardAppearance get srsCardAppearance => SrsCardAppearance.decode(
-    _prefsRepo?.srsCardAppearance ?? '',
-  ).copyWith(aggregateFrequency: _prefsRepo?.harmonicFrequency ?? true);
+  SrsCardAppearance get srsCardAppearance =>
+      SrsCardAppearance.decode(_prefsRepo?.srsCardAppearance ?? '')
+          .copyWith(aggregateFrequency: _prefsRepo?.harmonicFrequency ?? true);
   Future<void> setSrsCardAppearance(SrsCardAppearance appearance) =>
       prefsRepo.setSrsCardAppearance(appearance.encode());
 
@@ -12663,19 +12649,20 @@ class _AppModelRemoteLookupService
           expression,
           reading,
         )).take(12).toList(growable: false);
-    final List<RemoteAudioLookup?> audios =
-        await Future.wait(<Future<RemoteAudioLookup?>>[
-          for (final WordAudioCandidate c in candidates)
-            remoteAudioLookupFromResolvedUrl(
-              c.ref,
-              downloadRemote: _downloadRemoteAudioBytes,
-              loadLocalFile: (String filePath) async {
-                final File audioFile = File(filePath);
-                if (!audioFile.existsSync()) return null;
-                return audioFile.readAsBytes();
-              },
-            ),
-        ]);
+    final List<RemoteAudioLookup?> audios = await Future.wait(
+      <Future<RemoteAudioLookup?>>[
+        for (final WordAudioCandidate c in candidates)
+          remoteAudioLookupFromResolvedUrl(
+            c.ref,
+            downloadRemote: _downloadRemoteAudioBytes,
+            loadLocalFile: (String filePath) async {
+              final File audioFile = File(filePath);
+              if (!audioFile.existsSync()) return null;
+              return audioFile.readAsBytes();
+            },
+          ),
+      ],
+    );
     return <RemoteAudioChoice>[
       for (int i = 0; i < candidates.length; i++)
         if (audios[i] != null)

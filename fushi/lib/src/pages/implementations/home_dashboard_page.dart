@@ -943,6 +943,15 @@ class _HomeDashboardPageState
   static final Expando<_HomeDashboardSnapshot> _snapshots =
       Expando<_HomeDashboardSnapshot>('home-dashboard-snapshot');
 
+  /// build 期「继续」混排按输入引用缓存：LayoutBuilder 每次重建都会调
+  /// [_collectContinueEntries]（全量 books 遍历 + 合集排序 + 标题解析），
+  /// 同批快照下复用可省掉滚动 / 动画 / 局部刷新期间的重复重算。
+  List<_ContinueEntry>? _continueEntriesCache;
+  List<MediaItem>? _continueCacheBooks;
+  Map<String, int>? _continueCacheLastRead;
+  Map<String, String>? _continueCacheUid;
+  Set<String>? _continueCacheCompleted;
+
   /// 首页此刻是否真被看着（所在 tab 可见、没被别的页面盖住）：两种情况 Flutter 都会关掉这里的 TickerMode。
   /// 复习条据此只在看得见时订阅牌组计数（[homeSrsLiveProvider]）。
   @override
@@ -1720,7 +1729,7 @@ class _HomeDashboardPageState
         final double mainWidth = twoColumn
             ? (contentWidth - tokens.spacing.card) * 3 / 5
             : contentWidth;
-        final List<_ContinueEntry> continueEntries = _collectContinueEntries(
+        final List<_ContinueEntry> continueEntries = _continueEntriesFor(
           appModel,
           books,
           lastReadByKey,
@@ -1991,6 +2000,37 @@ class _HomeDashboardPageState
   /// 关掉的模块先出局，取前 10 条。不做分类筛选（用户反馈「主界面没必要分四类，
   /// 查看分类留给统计中心」）。顺带写入 [_resumeEntry]（FAB）与
   /// [_continueVisible]（「最近添加」去重）。
+  /// 同批数据下复用 [_collectContinueEntries] 的结果；任一输入引用变化即重算。
+  List<_ContinueEntry> _continueEntriesFor(
+    AppModel appModel,
+    List<MediaItem> books,
+    Map<String, int> lastReadByKey,
+    Map<String, String> epubUidByKey,
+    Set<String> completedBookKeys,
+  ) {
+    final List<_ContinueEntry>? cached = _continueEntriesCache;
+    if (cached != null &&
+        identical(_continueCacheBooks, books) &&
+        identical(_continueCacheLastRead, lastReadByKey) &&
+        identical(_continueCacheUid, epubUidByKey) &&
+        identical(_continueCacheCompleted, completedBookKeys)) {
+      return cached;
+    }
+    final List<_ContinueEntry> result = _collectContinueEntries(
+      appModel,
+      books,
+      lastReadByKey,
+      epubUidByKey,
+      completedBookKeys,
+    );
+    _continueEntriesCache = result;
+    _continueCacheBooks = books;
+    _continueCacheLastRead = lastReadByKey;
+    _continueCacheUid = epubUidByKey;
+    _continueCacheCompleted = completedBookKeys;
+    return result;
+  }
+
   List<_ContinueEntry> _collectContinueEntries(
     AppModel appModel,
     List<MediaItem> books,

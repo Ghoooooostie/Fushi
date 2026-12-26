@@ -35,6 +35,41 @@ class _ReaderResourceResponse {
   final Uint8List data;
 }
 
+/// 自定义字体下发字节缓存。三套 Noto 字体合计约 40MB，每次开书都从磁盘读一遍
+/// 并跑一遍竖排基线检测会明显拖慢开书与翻章；按 path|size|mtime 作 key（与
+/// [VerticalBaselineFontCache] 共用身份），命中直接跳过 readAsBytes / 校验 / isolate。
+/// 有界 LRU 48MB，只缓存通过安全校验且实际存在的字体。
+class _CachedFontBytes {
+  const _CachedFontBytes({required this.data, this.mime});
+
+  final Uint8List data;
+  final String? mime;
+}
+
+final Map<String, _CachedFontBytes> _fontByteCache =
+    <String, _CachedFontBytes>{};
+const int _kFontByteCacheMaxBytes = 48 * 1024 * 1024;
+
+_CachedFontBytes? _lookUpFontBytes(String key) {
+  final _CachedFontBytes? hit = _fontByteCache.remove(key);
+  if (hit != null) _fontByteCache[key] = hit;
+  return hit;
+}
+
+void _cacheFontBytes(String key, _CachedFontBytes entry) {
+  if (entry.data.lengthInBytes > _kFontByteCacheMaxBytes) return;
+  _fontByteCache.remove(key);
+  _fontByteCache[key] = entry;
+  int total = _fontByteCache.values.fold<int>(
+    0,
+    (int sum, _CachedFontBytes e) => sum + e.data.lengthInBytes,
+  );
+  while (total > _kFontByteCacheMaxBytes && _fontByteCache.isNotEmpty) {
+    final String oldest = _fontByteCache.keys.first;
+    total -= _fontByteCache.remove(oldest)!.data.lengthInBytes;
+  }
+}
+
 extension _ReaderWebView on _ReaderFushiPageState {
   // ── URL & Resource Serving (mirrors Hoshi Android's fushi.local scheme) ──
 
@@ -176,28 +211,41 @@ extension _ReaderWebView on _ReaderFushiPageState {
       if (!fontFile.existsSync()) {
         return _notFound('font not found: $fontPath');
       }
-      final Uint8List fileBytes = await fontFile.readAsBytes();
-      if (!_isValidFontData(fileBytes)) {
-        return _notFound(
-          'font corrupted: $fontPath (${fileBytes.length} bytes)',
+      final String fontKey = VerticalBaselineFontCache.keyFor(
+        safeFontPath,
+        await fontFile.stat(),
+      );
+      final _CachedFontBytes? cached = _lookUpFontBytes(fontKey);
+      final Uint8List data;
+      final String mime;
+      if (cached != null) {
+        data = cached.data;
+        mime = cached.mime ?? fallbackMimeType(safeFontPath);
+      } else {
+        final Uint8List fileBytes = await fontFile.readAsBytes();
+        if (!_isValidFontData(fileBytes)) {
+          return _notFound(
+            'font corrupted: $fontPath (${fileBytes.length} bytes)',
+          );
+        }
+        // Apple 竖排：错设「x = 0 是竖排基线」的字体整列偏出行盒半个字（见
+        // clearVerticalBaselineFlag），下发前清掉。按字体身份缓存、重活在后台 isolate
+        // （见 VerticalBaselineFontCache）。
+        final VerticalBaselineFontResult fixed =
+            await readerVerticalBaselineFontCache.resolve(
+              key: fontKey,
+              data: fileBytes,
+            );
+        data = fixed.data;
+        mime = fixed.mime ?? fallbackMimeType(safeFontPath);
+        _cacheFontBytes(
+          fontKey,
+          _CachedFontBytes(data: data, mime: fixed.mime),
         );
       }
-      // Apple 竖排：错设「x = 0 是竖排基线」的字体整列偏出行盒半个字（见
-      // clearVerticalBaselineFlag），下发前清掉。按字体身份缓存、重活在后台 isolate
-      // （见 VerticalBaselineFontCache）。
-      final VerticalBaselineFontResult fixed =
-          await readerVerticalBaselineFontCache.resolve(
-            key: VerticalBaselineFontCache.keyFor(
-              safeFontPath,
-              await fontFile.stat(),
-            ),
-            data: fileBytes,
-          );
-      final Uint8List data = fixed.data;
       debugPrint(
         '[ReaderFushi] font served: $safeFontPath (${data.length} bytes)',
       );
-      final String mime = fixed.mime ?? fallbackMimeType(safeFontPath);
       return _ReaderResourceResponse(
         contentType: mime,
         contentEncoding: _contentEncodingForMime(mime),
@@ -2253,8 +2301,7 @@ updateLive: function(patch) {
             ),
       initialUserScripts: UnmodifiableListView<UserScript>(<UserScript>[
         UserScript(
-          source:
-              'window.onerror=function(m,s,l,c,e){console.error("__FUSHI_JS_ERROR__ "+m+" at "+s+":"+l+":"+c);return false;};',
+          source: 'window.onerror=function(m,s,l,c,e){console.error("__FUSHI_JS_ERROR__ "+m+" at "+s+":"+l+":"+c);return false;};',
           injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
         ),
       ]),

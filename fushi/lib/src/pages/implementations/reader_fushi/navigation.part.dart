@@ -36,42 +36,39 @@ extension _ReaderNavigation on _ReaderFushiPageState {
     _contentReadyDeadline = deadline;
     final Duration remaining = deadline.difference(now);
     _contentReadyTimer?.cancel();
-    _contentReadyTimer = Timer(
-      remaining.isNegative ? Duration.zero : remaining,
-      () {
-        _contentReadyDeadline = null;
-        if (!mounted || _readerContentReady) return;
-        debugPrint(
-          '[ReaderFushi] content ready timeout — forcing overlay removal',
-        );
-        _rebuild(() {
-          _readerContentReady = true;
-          _hasEverLoaded = true;
-        });
-        // BUG-868：兜底超时是「JS 侧 fushiReader 迟迟不回 onRestoreComplete」时的最终解锁，
-        // 光翻 _readerContentReady 不够——_restoreInFlight / _isNavigatingToChapter /
-        // _restoreCompleter 仍悬空，_paginationInFlight（chrome.part.dart）恒真：遮罩摘掉、
-        // 书看似打开，但翻页永久被守卫吞掉、进度不再保存。这里连同解开导航态：三份中止
-        // 变体已收敛进 _failNavigation（清 _isNavigatingToChapter + _restoreInFlight 并
-        // complete(false)+清空 completer，让等待方立即返回而非各等各的 10s 超时）。
-        _failNavigation();
-        // BUG-2424：兜底超时也算内容就绪 —— 积压的翻页意图必须在这里也放行，否则
-        // 一次 JS 卡死会把用户此后拨的所有滚轮永久压在队列里。
-        unawaited(_replayPendingPageTurn());
-        // BUG-467：兜底超时路径同样补下 chrome insets（_hasEverLoaded 刚翻 true）。
-        _reapplyChromeInsetsAfterFirstLoad();
-        // TODO-700 T3：兜底超时路径也确定性落焦（门控见 helper）。
-        _focusOwnership.reclaim(FocusReclaimCause.contentReady);
-        // BUG-1052：兜底超时也要起阅读计时。计时器原本只在 [_onRestoreComplete]
-        // 里建/启，而这条路径正是「JS 迟迟不回 onRestoreComplete」——遮罩已摘、书能
-        // 读，却一秒都不记时长（字数照常累计 ⇒ 速度又爆表）。
-        _ensureStudyClock();
-        FushiToast.show(
-          msg: t.reader_content_timeout,
-          severity: ToastSeverity.warning,
-        );
-      },
-    );
+    _contentReadyTimer = Timer(remaining.isNegative ? Duration.zero : remaining, () {
+      _contentReadyDeadline = null;
+      if (!mounted || _readerContentReady) return;
+      debugPrint(
+        '[ReaderFushi] content ready timeout — forcing overlay removal',
+      );
+      _rebuild(() {
+        _readerContentReady = true;
+        _hasEverLoaded = true;
+      });
+      // BUG-868：兜底超时是「JS 侧 fushiReader 迟迟不回 onRestoreComplete」时的最终解锁，
+      // 光翻 _readerContentReady 不够——_restoreInFlight / _isNavigatingToChapter /
+      // _restoreCompleter 仍悬空，_paginationInFlight（chrome.part.dart）恒真：遮罩摘掉、
+      // 书看似打开，但翻页永久被守卫吞掉、进度不再保存。这里连同解开导航态：三份中止
+      // 变体已收敛进 _failNavigation（清 _isNavigatingToChapter + _restoreInFlight 并
+      // complete(false)+清空 completer，让等待方立即返回而非各等各的 10s 超时）。
+      _failNavigation();
+      // BUG-2424：兜底超时也算内容就绪 —— 积压的翻页意图必须在这里也放行，否则
+      // 一次 JS 卡死会把用户此后拨的所有滚轮永久压在队列里。
+      unawaited(_replayPendingPageTurn());
+      // BUG-467：兜底超时路径同样补下 chrome insets（_hasEverLoaded 刚翻 true）。
+      _reapplyChromeInsetsAfterFirstLoad();
+      // TODO-700 T3：兜底超时路径也确定性落焦（门控见 helper）。
+      _focusOwnership.reclaim(FocusReclaimCause.contentReady);
+      // BUG-1052：兜底超时也要起阅读计时。计时器原本只在 [_onRestoreComplete]
+      // 里建/启，而这条路径正是「JS 迟迟不回 onRestoreComplete」——遮罩已摘、书能
+      // 读，却一秒都不记时长（字数照常累计 ⇒ 速度又爆表）。
+      _ensureStudyClock();
+      FushiToast.show(
+        msg: t.reader_content_timeout,
+        severity: ToastSeverity.warning,
+      );
+    });
   }
 
   /// BUG-438 / TODO-889：内容真正就绪（或不再需要兜底）时清掉超时 timer + 绝对 deadline，
@@ -365,20 +362,18 @@ extension _ReaderNavigation on _ReaderFushiPageState {
     if (bookUid == null || bookUid.isEmpty || settings == null) return null;
     return (
       bookUid,
-      TranslationEngineId.fromStorage(
-        settings.translationEngineId,
-      ).storageValue,
-      TranslationTargetLanguage.fromStorage(
-        settings.translationTargetLanguage,
-      ).storageValue,
+      TranslationEngineId.fromStorage(settings.translationEngineId)
+          .storageValue,
+      TranslationTargetLanguage.fromStorage(settings.translationTargetLanguage)
+          .storageValue,
     );
   }
 
   /// 文档已就绪 → 翻译侧在此睁眼。调用点见 [_onRestoreComplete]，那是「新文档已经
   /// 可读」的唯一权威信号（换章节页、重恢复、平移重排都走那里）。
   ///
-  /// 四步：按设置对齐 scheduler → 装样式/显隐 → 灌持久化缓存并一次性回填本页译文 →
-  /// 排首屏扫描 + 启动「当前章 + 后两章」预取窗口。
+  /// 先装样式 / 显隐并排可见段扫描；当前章批量回填与「当前章 + 后两章」预取窗口
+  /// 等 IO/解析密集活延后到首帧之后错峰执行，避免拖慢开书。
   ///
   /// 全程吞异常：翻译是**增强**功能。走到这里时阅读器已经恢复完成、用户可以读了，
   /// 任何一步出错都不该连可用性一起赔进去，也不该污染这次 restore 的结果。
@@ -395,13 +390,31 @@ extension _ReaderNavigation on _ReaderFushiPageState {
         opacity: settings.translationOpacity,
         visible: settings.translationVisible,
       );
-      // 回翻旧章时 DOM 是重建的：先把已落盘译文灌进内存，再一次 eval 回填当前页，
-      // 已读内容立刻可读，不必等滚动扫描或重新请求在线翻译。
-      await scheduler.ensureCacheLoaded();
-      await _applyCurrentChapterCachedTranslations(scheduler);
+      // 持久化缓存是轻量 DB 读，不 await 以免拖住开书首帧；350ms 防抖扫描到点时
+      // 缓存通常已就绪，回翻内容仍可即时命中而不重复走在线翻译。
+      unawaited(scheduler.ensureCacheLoaded());
       scheduler.scheduleVisibleScan();
-      // 当前章读起来后，后台按 800ms 节流慢慢预译后两章；可见段永远插队在前。
-      _scheduleTranslationChapterPrefetch();
+      // 当前章 HTML 读盘/解析 + 三章预取都是 IO 与同步 CPU 密集，让开书先完成首帧
+      // 渲染，再错峰在后台跑；换章 / 关闭翻译后由代际守卫直接放弃。
+      final int navGen = _navigateGeneration;
+      unawaited(
+        Future<void>.delayed(const Duration(milliseconds: 800), () async {
+          if (!mounted || _navigateGeneration != navGen || !scheduler.enabled) {
+            return;
+          }
+          try {
+            await scheduler.ensureCacheLoaded();
+            await _applyCurrentChapterCachedTranslations(scheduler);
+            if (!mounted || _navigateGeneration != navGen) return;
+            _scheduleTranslationChapterPrefetch();
+          } catch (error) {
+            assert(() {
+              debugPrint('[translation] deferred prefetch failed: $error');
+              return true;
+            }());
+          }
+        }),
+      );
     } catch (error) {
       assert(() {
         // 只暴露给开发期：Release 里静默。翻译挂了不影响读书。

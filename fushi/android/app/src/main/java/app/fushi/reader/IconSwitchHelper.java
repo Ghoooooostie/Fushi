@@ -17,8 +17,8 @@ import java.util.List;
 
 public class IconSwitchHelper {
 
-    private static final String PACKAGE_NAME = "app.fushi.reader";
-
+    // 包名一律取运行时真实包名：dev 包带 applicationIdSuffix ".dev"，
+    // 硬编码 release 包名会让 getComponentEnabledSetting 抛异常并打满堆栈。
     // 唯一对外预设：default（兔子图标，薰衣草底 squircle）。「立绘」与「透明 wordmark」
     // 两档已下线，图标资源随之删除。
     private static final List<String> ALIAS_NAMES = Arrays.asList(
@@ -40,13 +40,14 @@ public class IconSwitchHelper {
 
     public static String getCurrentIcon(Context context) {
         PackageManager pm = context.getPackageManager();
+        String packageName = context.getPackageName();
 
         // 老用户迁移：若任一退役 alias 当前启用，把它迁回 default alias。
-        migrateRetiredAliasesIfEnabled(pm);
+        migrateRetiredAliasesIfEnabled(pm, packageName);
 
         for (int i = 0; i < ALIAS_NAMES.size(); i++) {
-            ComponentName cn = new ComponentName(PACKAGE_NAME, PACKAGE_NAME + ALIAS_NAMES.get(i));
-            int state = pm.getComponentEnabledSetting(cn);
+            ComponentName cn = new ComponentName(packageName, packageName + ALIAS_NAMES.get(i));
+            int state = componentState(pm, cn);
             if (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
                 || (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && i == 0)) {
                 return ALIAS_KEYS.get(i);
@@ -55,16 +56,25 @@ public class IconSwitchHelper {
         return "default";
     }
 
+    private static int componentState(PackageManager pm, ComponentName cn) {
+        try {
+            return pm.getComponentEnabledSetting(cn);
+        } catch (IllegalArgumentException ignored) {
+            // dev / 测试包未声明某些 alias 时按默认态处理，不刷异常堆栈。
+            return PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
+        }
+    }
+
     /// 把仍处于启用态的退役 alias 迁回 default alias。
     ///
     /// 先启用 default 再逐个禁用退役 alias，避免出现零 LAUNCHER 入口的瞬态。退役档的
     /// 图标资源已删除、manifest 里也已改指向 default 的图标，所以迁移不会改变观感；
     /// 没有启用态的退役 alias 时为 no-op。
-    private static void migrateRetiredAliasesIfEnabled(PackageManager pm) {
+    private static void migrateRetiredAliasesIfEnabled(PackageManager pm, String packageName) {
         boolean anyEnabled = false;
         for (String alias : RETIRED_ALIASES) {
-            ComponentName cn = new ComponentName(PACKAGE_NAME, PACKAGE_NAME + alias);
-            if (pm.getComponentEnabledSetting(cn) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+            ComponentName cn = new ComponentName(packageName, packageName + alias);
+            if (componentState(pm, cn) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
                 anyEnabled = true;
                 break;
             }
@@ -73,14 +83,14 @@ public class IconSwitchHelper {
             return;
         }
 
-        ComponentName fallback = new ComponentName(PACKAGE_NAME, PACKAGE_NAME + ALIAS_NAMES.get(0));
+        ComponentName fallback = new ComponentName(packageName, packageName + ALIAS_NAMES.get(0));
         pm.setComponentEnabledSetting(fallback,
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
             PackageManager.DONT_KILL_APP);
 
         for (String alias : RETIRED_ALIASES) {
-            ComponentName cn = new ComponentName(PACKAGE_NAME, PACKAGE_NAME + alias);
-            if (pm.getComponentEnabledSetting(cn) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+            ComponentName cn = new ComponentName(packageName, packageName + alias);
+            if (componentState(pm, cn) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
                 pm.setComponentEnabledSetting(cn,
                     PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                     PackageManager.DONT_KILL_APP);
@@ -97,15 +107,16 @@ public class IconSwitchHelper {
 
         int currentIndex = ALIAS_KEYS.indexOf(currentKey);
         PackageManager pm = context.getPackageManager();
+        String packageName = context.getPackageName();
 
         // Enable new alias FIRST, then disable old — avoids zero-LAUNCHER catastrophe
-        ComponentName newAlias = new ComponentName(PACKAGE_NAME, PACKAGE_NAME + ALIAS_NAMES.get(targetIndex));
+        ComponentName newAlias = new ComponentName(packageName, packageName + ALIAS_NAMES.get(targetIndex));
         pm.setComponentEnabledSetting(newAlias,
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
             PackageManager.DONT_KILL_APP);
 
         if (currentIndex >= 0) {
-            ComponentName oldAlias = new ComponentName(PACKAGE_NAME, PACKAGE_NAME + ALIAS_NAMES.get(currentIndex));
+            ComponentName oldAlias = new ComponentName(packageName, packageName + ALIAS_NAMES.get(currentIndex));
             pm.setComponentEnabledSetting(oldAlias,
                 PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                 PackageManager.DONT_KILL_APP);
