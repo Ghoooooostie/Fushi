@@ -13,6 +13,7 @@ import 'package:fushi_engine/epub/book_title_conflict.dart';
 import 'package:fushi_engine/sync/deletion_propagation.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'package:fushi/src/media/novel/online/lnreader_background_download.dart';
 import 'package:fushi/src/media/novel/online/lnreader_book_download.dart';
 import 'package:fushi/src/media/novel/online/lnreader_cloudflare_action.dart';
 import 'package:fushi/src/media/novel/online/lnreader_manager.dart';
@@ -360,43 +361,24 @@ class _LnReaderNovelDetailPageState
       range.end.round() + 1,
     );
     final AppModel appModel = ref.read(appProvider);
-    final LnReaderDownloadOutcome? outcome =
-        await showAppDialog<LnReaderDownloadOutcome>(
-          context: context,
-          barrierDismissible: false,
-          builder: (BuildContext context) => LnReaderDownloadDialog(
-            download: LnReaderBookDownload(
-              manager: widget.manager,
-              database: appModel.database,
-              httpClientFactory: createAppHttpClient,
-            ),
-            plugin: widget.plugin,
-            novel: novel,
-            chapters: selected,
-          ),
-        );
-    if (!mounted || outcome == null) return;
-    switch (outcome) {
-      case LnReaderDownloadSucceeded():
+    // 下载在全局后台队列里跑，不弹 barrierDismissible:false 的进度框：选完章节
+    // 范围就能退出页面继续干别的，重复书名确认框也由全局 navigatorKey 弹出。
+    LnReaderBackgroundDownload.instance.start(
+      navigatorKey: appModel.navigatorKey,
+      download: LnReaderBookDownload(
+        manager: widget.manager,
+        database: appModel.database,
+        httpClientFactory: createAppHttpClient,
+      ),
+      plugin: widget.plugin,
+      novel: novel,
+      chapters: selected,
+      onSucceeded: (_) {
+        if (!mounted) return;
         ref.invalidate(fushiBooksProvider(JapaneseLanguage.instance));
         ref.invalidate(srtBooksProvider);
-        FushiToast.show(
-          msg: t.novel_download_done(title: novel.name),
-          severity: ToastSeverity.success,
-        );
-      case LnReaderDownloadFailed(:final Object error):
-        final String message = error is LnReaderChapterDownloadException
-            ? t.novel_download_failed(
-                chapter: error.chapter.name,
-                error: describeOnlineSourceError(error.cause),
-              )
-            : describeOnlineSourceError(error);
-        FushiToast.show(msg: message, severity: ToastSeverity.error);
-        // 章节被 Cloudflare 拦下时桥已记下挑战：重建一次让「站点验证」出现。
-        setState(() {});
-      case LnReaderDownloadAborted():
-        FushiToast.show(msg: t.novel_download_cancelled);
-    }
+      },
+    );
   }
 
   @override
@@ -409,7 +391,12 @@ class _LnReaderNovelDetailPageState
       title: novel?.name.isNotEmpty == true ? novel!.name : widget.item.name,
       subtitle: widget.plugin.name,
       // 正文铺到悬浮页头底下（脚手架默认）：封面模糊背景一直画到窗口顶端。
-      body: _buildBody(context),
+      body: Column(
+        children: <Widget>[
+          const LnReaderDownloadProgressBanner(),
+          Expanded(child: _buildBody(context)),
+        ],
+      ),
     );
   }
 

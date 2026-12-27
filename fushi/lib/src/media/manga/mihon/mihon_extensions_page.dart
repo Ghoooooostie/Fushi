@@ -7,6 +7,7 @@ import 'package:fushi/src/utils/components/fushi_staggered_entrance.dart';
 import 'package:fushi/src/utils/components/glass/fushi_icon.dart';
 import 'package:fushi/src/utils/fushi_icons.dart';
 import 'package:fushi_core/fushi_core.dart';
+import 'package:fushi/src/media/manga/extension_background_downloads.dart';
 import 'package:fushi/src/media/manga/extension_catalog_controls.dart';
 import 'package:fushi/src/media/manga/extension_management_tile.dart';
 import 'package:fushi/src/media/manga/extension_store_list.dart';
@@ -104,8 +105,9 @@ class _MihonExtensionsPageState extends ConsumerState<MihonExtensionsPage> {
   /// 「最低下载量」筛选的当前档位（0 = 不筛）。
   int _minDownloads = 0;
 
-  /// 批量安装正在跑：期间禁掉入口，避免用户点第二次把同一批再排一遍。
-  bool _bulkInstalling = false;
+  /// 批量安装已转全局后台队列（[ExtensionBackgroundDownloads]），入口不再置灰：
+  /// 页面退出后任务仍继续，重复点击由全局队列提示「已有任务进行中」。
+  final bool _bulkInstalling = false;
 
   @override
   void didChangeDependencies() {
@@ -579,6 +581,9 @@ class _MihonExtensionsPageState extends ConsumerState<MihonExtensionsPage> {
         replayKey: (_language, _store, _minDownloads),
         child: SliverMainAxisGroup(
           slivers: <Widget>[
+            const SliverToBoxAdapter(
+              child: ExtensionBackgroundProgressBanner(),
+            ),
             if (widget._showStores)
               SliverToBoxAdapter(child: _embeddedActions(manager)),
             SliverToBoxAdapter(child: _loadingSlot(manager.loading)),
@@ -604,6 +609,7 @@ class _MihonExtensionsPageState extends ConsumerState<MihonExtensionsPage> {
               bottom: widget.navigation,
               actions: _actions(manager),
             ),
+          const ExtensionBackgroundProgressBanner(),
           Expanded(
             child: Stack(
               children: <Widget>[
@@ -1136,57 +1142,34 @@ class _MihonExtensionsPageState extends ConsumerState<MihonExtensionsPage> {
     final String title = upgrade
         ? t.mihon_extension_update_all
         : t.mihon_extension_bulk_install;
-    setState(() => _bulkInstalling = true);
-    final MihonBulkInstallReport? report;
-    try {
-      report = await runExtensionBulkWithProgress<MihonBulkInstallReport>(
-        context,
-        title: title,
-        total: targets.length,
-        firstName: targets.first.name,
-        progressText: (int current, int total, String name) => upgrade
-            ? t.mihon_extension_update_all_progress(
-                current: current,
-                total: total,
-                name: name,
-              )
-            : t.mihon_extension_bulk_install_progress(
-                current: current,
-                total: total,
-                name: name,
-              ),
-        // 取消闸门由 [MihonManager.installMany] 在每条之间读——正在下载的那一条
-        // 会跑完，不会半途留下残骸。
-        run: (onProgress, isCancelled) => manager.installMany(
-          targets,
-          trustSigner: !upgrade,
-          upgrade: upgrade,
-          onProgress: (int done, int total, MihonAvailableExtension current) =>
-              onProgress(done, total, current.name),
-          isCancelled: isCancelled,
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _bulkInstalling = false);
-    }
-    if (report == null || !mounted) return;
-    unawaited(
-      showExtensionBulkReport(
-        context,
-        title: title,
-        summary: upgrade
-            ? t.mihon_extension_update_all_done(
-                installed: report.installed.length,
-                skipped: report.skipped.length,
-                failed: report.failed.length,
-              )
-            : t.mihon_extension_bulk_install_done(
-                installed: report.installed.length,
-                skipped: report.skipped.length,
-                failed: report.failed.length,
-              ),
-        failures: report.failed,
+    // 不弹 barrierDismissible:false 的进度框：任务交给全局后台队列，退出页面继续跑。
+    runExtensionBulkInBackground<MihonBulkInstallReport>(
+      context,
+      title: title,
+      total: targets.length,
+      firstName: targets.first.name,
+      // 取消闸门由 [MihonManager.installMany] 在每条之间读——正在下载的那一条
+      // 会跑完，不会半途留下残骸。
+      run: (onProgress, isCancelled) => manager.installMany(
+        targets,
+        trustSigner: !upgrade,
+        upgrade: upgrade,
+        onProgress: (int done, int total, MihonAvailableExtension current) =>
+            onProgress(done, total, current.name),
+        isCancelled: isCancelled,
       ),
+      summaryText: (MihonBulkInstallReport report) => upgrade
+          ? t.mihon_extension_update_all_done(
+              installed: report.installed.length,
+              skipped: report.skipped.length,
+              failed: report.failed.length,
+            )
+          : t.mihon_extension_bulk_install_done(
+              installed: report.installed.length,
+              skipped: report.skipped.length,
+              failed: report.failed.length,
+            ),
+      failures: (MihonBulkInstallReport report) => report.failed,
     );
   }
 

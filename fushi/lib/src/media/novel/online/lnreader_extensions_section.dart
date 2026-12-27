@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'package:fushi/src/media/manga/extension_background_downloads.dart';
 import 'package:fushi/src/media/manga/extension_catalog_controls.dart';
 import 'package:fushi/src/media/manga/extension_management_tile.dart';
 import 'package:fushi/src/media/manga/extension_store_list.dart';
@@ -62,8 +63,9 @@ class _LnReaderExtensionsSectionState extends State<LnReaderExtensionsSection> {
   /// 「最低下载量」筛选的当前档位（0 = 不筛）。
   int _minDownloads = 0;
 
-  /// 批量安装 / 一键更新进行中：按钮置灰，防止连点重复排队。
-  bool _bulkRunning = false;
+  /// 批量安装 / 一键更新已转全局后台队列（[ExtensionBackgroundDownloads]）：
+  /// 按钮不再置灰，重复点击由全局队列提示「已有任务进行中」。
+  final bool _bulkRunning = false;
 
   @override
   void initState() {
@@ -275,53 +277,30 @@ class _LnReaderExtensionsSectionState extends State<LnReaderExtensionsSection> {
     final String title = upgrade
         ? t.mihon_extension_update_all
         : t.mihon_extension_bulk_install;
-    setState(() => _bulkRunning = true);
-    final LnReaderBulkReport? report;
-    try {
-      report = await runExtensionBulkWithProgress<LnReaderBulkReport>(
-        context,
-        title: title,
-        total: targets.length,
-        firstName: targets.first.name,
-        progressText: (int current, int total, String name) => upgrade
-            ? t.mihon_extension_update_all_progress(
-                current: current,
-                total: total,
-                name: name,
-              )
-            : t.mihon_extension_bulk_install_progress(
-                current: current,
-                total: total,
-                name: name,
-              ),
-        run: (onProgress, isCancelled) => installLnReaderPlugins(
-          manager,
-          targets,
-          onProgress: onProgress,
-          isCancelled: isCancelled,
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _bulkRunning = false);
-    }
-    if (report == null || !mounted) return;
-    unawaited(
-      showExtensionBulkReport(
-        context,
-        title: title,
-        summary: upgrade
-            ? t.mihon_extension_update_all_done(
-                installed: report.installed,
-                skipped: report.skipped,
-                failed: report.failed.length,
-              )
-            : t.mihon_extension_bulk_install_done(
-                installed: report.installed,
-                skipped: report.skipped,
-                failed: report.failed.length,
-              ),
-        failures: report.failed,
+    // 不弹 barrierDismissible:false 的进度框：任务交给全局后台队列，退出页面继续跑。
+    runExtensionBulkInBackground<LnReaderBulkReport>(
+      context,
+      title: title,
+      total: targets.length,
+      firstName: targets.first.name,
+      run: (onProgress, isCancelled) => installLnReaderPlugins(
+        manager,
+        targets,
+        onProgress: onProgress,
+        isCancelled: isCancelled,
       ),
+      summaryText: (LnReaderBulkReport report) => upgrade
+          ? t.mihon_extension_update_all_done(
+              installed: report.installed,
+              skipped: report.skipped,
+              failed: report.failed.length,
+            )
+          : t.mihon_extension_bulk_install_done(
+              installed: report.installed,
+              skipped: report.skipped,
+              failed: report.failed.length,
+            ),
+      failures: (LnReaderBulkReport report) => report.failed,
     );
   }
 
@@ -392,6 +371,7 @@ class _LnReaderExtensionsSectionState extends State<LnReaderExtensionsSection> {
       replayKey: (_language, _store, _minDownloads),
       child: SliverMainAxisGroup(
         slivers: <Widget>[
+          const SliverToBoxAdapter(child: ExtensionBackgroundProgressBanner()),
           if (actions.isNotEmpty)
             SliverToBoxAdapter(
               child: Align(
