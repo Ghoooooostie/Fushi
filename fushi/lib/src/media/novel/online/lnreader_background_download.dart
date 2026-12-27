@@ -147,17 +147,26 @@ class LnReaderBackgroundDownload extends ChangeNotifier {
         );
       }
     } on LnReaderDownloadCancelled {
-      FushiToast.show(msg: t.novel_download_cancelled);
+      FushiToast.show(
+        msg:
+            '${t.novel_download_cancelled}（已缓存 ${state.done}/${state.total} 章）',
+      );
     } on DuplicateImportCancelledException {
-      FushiToast.show(msg: t.novel_download_cancelled);
+      FushiToast.show(
+        msg:
+            '${t.novel_download_cancelled}（已缓存 ${state.done}/${state.total} 章）',
+      );
     } on Object catch (error) {
-      final String message = error is LnReaderChapterDownloadException
+      final String reason = error is LnReaderChapterDownloadException
           ? t.novel_download_failed(
               chapter: error.chapter.name,
               error: describeOnlineSourceError(error.cause),
             )
           : describeOnlineSourceError(error);
-      FushiToast.show(msg: message, severity: ToastSeverity.error);
+      FushiToast.show(
+        msg: '$reason（已缓存 ${state.done}/${state.total} 章，点「继续下载」从断点续传）',
+        severity: ToastSeverity.error,
+      );
     }
   }
 

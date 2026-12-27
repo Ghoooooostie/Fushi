@@ -158,12 +158,13 @@ class LnReaderBookDownload {
         }
         final LnReaderChapter chapter = chapters[i];
         try {
-          final LnReaderEpubChapter fetched = await fetchChapter(
+          final LnReaderEpubChapter fetched = await _fetchChapterWithRetry(
             client: client,
             plugin: plugin,
             info: info,
             chapter: chapter,
             imagePrefix: 'images/c${i + 1}-',
+            isCancelled: isCancelled,
           );
           built.add(fetched);
           // 逐章落盘：取消 / 失败 / 杀进程后下次从这一章接着下。
@@ -222,6 +223,42 @@ class LnReaderBookDownload {
     final HttpClient client = _httpClientFactory();
     guardLnReaderConnections(client, isBlockedAddress: isBlockedAddress);
     return client;
+  }
+
+  /// 单章抓取带有限重试与总超时：Clash 节点抖动 / 站点偶发 429 时自愈，
+  /// 避免一章超时就把整批下载打断（断点已逐章落盘，重试仍失败才中止）。
+  Future<LnReaderEpubChapter> _fetchChapterWithRetry({
+    required HttpClient client,
+    required LnReaderInstalledPlugin plugin,
+    required LnReaderPluginInfo info,
+    required LnReaderChapter chapter,
+    required String imagePrefix,
+    bool Function()? isCancelled,
+  }) async {
+    Object? lastError;
+    for (int attempt = 0; attempt < 3; attempt++) {
+      if (isCancelled?.call() ?? false) {
+        throw const LnReaderDownloadCancelled();
+      }
+      if (attempt > 0) {
+        await Future<void>.delayed(Duration(seconds: attempt * 2));
+      }
+      try {
+        return await fetchChapter(
+          client: client,
+          plugin: plugin,
+          info: info,
+          chapter: chapter,
+          imagePrefix: imagePrefix,
+        ).timeout(const Duration(seconds: 45));
+      } on Object catch (error) {
+        lastError = error;
+      }
+    }
+    final Object? failure = lastError;
+    if (failure is Exception) throw failure;
+    if (failure is Error) throw failure;
+    throw StateError('chapter fetch failed: $failure');
   }
 
   /// 抓一章：插件取正文 → 规整成 XHTML 片段 → 逐张下插图（图片落在
