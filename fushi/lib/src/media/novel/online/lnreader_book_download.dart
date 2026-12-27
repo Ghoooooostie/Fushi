@@ -7,6 +7,7 @@ import 'package:fushi_engine/epub/book_title_conflict.dart';
 import 'package:fushi_engine/epub/epub_importer.dart';
 import 'package:fushi_engine/utils/misc/safe_file_name.dart';
 
+import 'package:fushi/src/media/novel/online/lnreader_download_resume.dart';
 import 'package:fushi/src/media/novel/online/lnreader_epub_assembler.dart';
 import 'package:fushi/src/media/novel/online/lnreader_fetch_bridge.dart';
 import 'package:fushi/src/media/novel/online/lnreader_manager.dart';
@@ -49,6 +50,7 @@ class LnReaderBookDownload {
     required this.manager,
     required this.database,
     required HttpClient Function() httpClientFactory,
+    this.resumeDirectory,
     this.isBlockedHost = isLnReaderBlockedHost,
     this.isBlockedAddress = isLnReaderBlockedAddress,
     Future<String> Function({
@@ -64,6 +66,10 @@ class LnReaderBookDownload {
   final LnReaderManager manager;
   final FushiDatabase database;
   final HttpClient Function() _httpClientFactory;
+
+  /// 断点暂存根目录（传 `LnReaderManager.rootDirectory`）。为 null 时不落盘，
+  /// 保持在线按需取章与既有测试的行为不变。
+  final Directory? resumeDirectory;
 
   /// 插图 / 封面的主机拦截判据，与宿主桥同一条（插图地址同样来自插件）。
   final bool Function(String host) isBlockedHost;
@@ -107,24 +113,63 @@ class LnReaderBookDownload {
     }
     final LnReaderPluginInfo info = await manager.load(plugin);
     final HttpClient client = openClient();
+    final Directory? resumeDir = resumeDirectory == null
+        ? null
+        : LnReaderDownloadResume.dirFor(
+            resumeDirectory!,
+            plugin.id,
+            novel.path,
+          );
+    final List<LnReaderEpubChapter> built = <LnReaderEpubChapter>[];
+    // 恢复连续已缓存前缀；遇到缺口就从这个缺口继续补抓，保证章节顺序不乱。
+    int restored = 0;
+    if (resumeDir != null) {
+      final LnReaderResumeInfo? saved = await LnReaderDownloadResume.read(
+        resumeDir,
+      );
+      if (saved != null && saved.matches(plugin.id, novel.path, chapters)) {
+        for (int i = 0; i < chapters.length; i++) {
+          final LnReaderEpubChapter? cached =
+              await LnReaderDownloadResume.readChapter(resumeDir, i);
+          if (cached == null) break;
+          built.add(cached);
+          restored++;
+        }
+      } else {
+        await LnReaderDownloadResume.clear(resumeDir);
+      }
+      if (restored == 0) {
+        await LnReaderDownloadResume.writeMeta(
+          dir: resumeDir,
+          pluginId: plugin.id,
+          novelPath: novel.path,
+          novelName: novel.name,
+          chapterPaths: <String>[
+            for (final LnReaderChapter c in chapters) c.path,
+          ],
+        );
+      }
+    }
     try {
-      final List<LnReaderEpubChapter> built = <LnReaderEpubChapter>[];
-      onProgress?.call(0, chapters.length);
-      for (int i = 0; i < chapters.length; i++) {
+      onProgress?.call(restored, chapters.length);
+      for (int i = restored; i < chapters.length; i++) {
         if (isCancelled?.call() ?? false) {
           throw const LnReaderDownloadCancelled();
         }
         final LnReaderChapter chapter = chapters[i];
         try {
-          built.add(
-            await fetchChapter(
-              client: client,
-              plugin: plugin,
-              info: info,
-              chapter: chapter,
-              imagePrefix: 'images/c${i + 1}-',
-            ),
+          final LnReaderEpubChapter fetched = await fetchChapter(
+            client: client,
+            plugin: plugin,
+            info: info,
+            chapter: chapter,
+            imagePrefix: 'images/c${i + 1}-',
           );
+          built.add(fetched);
+          // 逐章落盘：取消 / 失败 / 杀进程后下次从这一章接着下。
+          if (resumeDir != null) {
+            await LnReaderDownloadResume.writeChapter(resumeDir, i, fetched);
+          }
         } on LnReaderDownloadCancelled {
           rethrow;
         } on Object catch (error) {
@@ -158,12 +203,14 @@ class LnReaderBookDownload {
         cover: cover,
         chapters: built,
       );
-      return await _importEpub(
+      final String bookKey = await _importEpub(
         db: database,
         bytes: bytes,
         fileName: '${lnReaderSafeFileName(title)}.epub',
         policy: policy,
       );
+      if (resumeDir != null) await LnReaderDownloadResume.clear(resumeDir);
+      return bookKey;
     } finally {
       client.close(force: true);
     }

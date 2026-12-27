@@ -6,6 +6,8 @@ import 'package:archive/archive.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/src/media/novel/online/lnreader_book_download.dart';
+import 'package:fushi/src/media/novel/online/lnreader_download_resume.dart';
+import 'package:fushi/src/media/novel/online/lnreader_epub_assembler.dart';
 import 'package:fushi/src/media/novel/online/lnreader_manager.dart';
 import 'package:fushi/src/media/novel/online/lnreader_models.dart';
 import 'package:fushi_core/fushi_core.dart';
@@ -285,6 +287,55 @@ void main() {
         runtime.calls.where((String c) => c.startsWith('chapter:')),
         <String>['chapter:/1'],
       );
+    });
+
+    test('逐章断点落盘：取消后已抓章节可恢复，下次从断点续传', () async {
+      final (LnReaderManager manager, FakeLnReaderRuntime runtime) =
+          await setUpManager(chapter2: '<p>本文</p>');
+      final Directory resumeDir = LnReaderDownloadResume.dirFor(
+        root,
+        plugin.id,
+        novel.path,
+      );
+      int done = 0;
+      await expectLater(
+        LnReaderBookDownload(
+          manager: manager,
+          database: FushiDatabase.forTesting(NativeDatabase.memory()),
+          httpClientFactory: HttpClient.new,
+          resumeDirectory: root,
+          isBlockedHost: (String _) => false,
+          isBlockedAddress: (InternetAddress _) => false,
+          importEpub:
+              ({
+                required FushiDatabase db,
+                required Uint8List bytes,
+                required String fileName,
+                required DuplicatePolicy policy,
+              }) async => fail('cancelled downloads must not import'),
+        ).run(
+          plugin: plugin,
+          novel: novel,
+          chapters: chapters,
+          policy: const DuplicatePolicy.skip(),
+          onProgress: (int d, int _) => done = d,
+          isCancelled: () => done >= 2,
+        ),
+        throwsA(isA<LnReaderDownloadCancelled>()),
+      );
+      expect(
+        runtime.calls.where((String c) => c.startsWith('chapter:')),
+        <String>['chapter:/1', 'chapter:/2'],
+      );
+      expect(await LnReaderDownloadResume.cachedCount(resumeDir), 2);
+      final LnReaderResumeInfo? info = await LnReaderDownloadResume.read(
+        resumeDir,
+      );
+      expect(info?.matches(plugin.id, novel.path, chapters), isTrue);
+      final LnReaderEpubChapter? cached =
+          await LnReaderDownloadResume.readChapter(resumeDir, 1);
+      expect(cached?.title, '二');
+      expect(cached?.xhtmlBody, contains('本文'));
     });
   });
 }

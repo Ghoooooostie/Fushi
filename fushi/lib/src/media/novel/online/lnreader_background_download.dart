@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
 import 'package:fushi/src/media/novel/online/lnreader_book_download.dart';
+import 'package:fushi/src/media/novel/online/lnreader_download_resume.dart';
+import 'package:fushi/src/media/novel/online/lnreader_manager.dart';
 import 'package:fushi/src/media/novel/online/lnreader_models.dart';
 import 'package:fushi/src/media/online/online_source_error_text.dart';
 import 'package:fushi/utils.dart';
@@ -235,6 +238,94 @@ class LnReaderDownloadProgressBanner extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// 作品详情页上的断点状态条：上次下载到一半取消 / 失败时，常驻显示
+/// 「已缓存 X/Y 章」并给一键「继续下载」入口，不用再猜下到哪里了。
+class LnReaderResumeStatusBanner extends StatefulWidget {
+  const LnReaderResumeStatusBanner({
+    required this.manager,
+    required this.plugin,
+    required this.novel,
+    required this.onResume,
+    super.key,
+  });
+
+  final LnReaderManager manager;
+  final LnReaderInstalledPlugin plugin;
+  final LnReaderNovel novel;
+  final void Function(int cachedCount, List<String> chapterPaths) onResume;
+
+  @override
+  State<LnReaderResumeStatusBanner> createState() =>
+      _LnReaderResumeStatusBannerState();
+}
+
+class _LnReaderResumeStatusBannerState
+    extends State<LnReaderResumeStatusBanner> {
+  LnReaderResumeInfo? _info;
+  int _cached = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+    LnReaderBackgroundDownload.instance.addListener(_onQueueChanged);
+  }
+
+  @override
+  void dispose() {
+    LnReaderBackgroundDownload.instance.removeListener(_onQueueChanged);
+    super.dispose();
+  }
+
+  void _onQueueChanged() {
+    if (!LnReaderBackgroundDownload.instance.isRunning) unawaited(_refresh());
+  }
+
+  Future<void> _refresh() async {
+    final Directory dir = LnReaderDownloadResume.dirFor(
+      widget.manager.rootDirectory,
+      widget.plugin.id,
+      widget.novel.path,
+    );
+    final LnReaderResumeInfo? info = await LnReaderDownloadResume.read(dir);
+    final int cached =
+        info != null &&
+            info.matches(
+              widget.plugin.id,
+              widget.novel.path,
+              widget.novel.chapters,
+            )
+        ? await LnReaderDownloadResume.cachedCount(dir)
+        : 0;
+    if (!mounted) return;
+    setState(() {
+      _info = cached > 0 ? info : null;
+      _cached = cached;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final LnReaderResumeInfo? info = _info;
+    if (info == null || _cached <= 0) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      child: Card(
+        child: ListTile(
+          dense: true,
+          title: Text('已缓存 $_cached/${info.chapterPaths.length} 章'),
+          subtitle: const Text('下次下载自动跳过已缓存章节，从断点继续'),
+          trailing: FushiOutlinedButton(
+            size: FushiButtonSize.s,
+            onPressed: () => widget.onResume(_cached, info.chapterPaths),
+            child: const Text('继续下载'),
+          ),
+        ),
+      ),
     );
   }
 }

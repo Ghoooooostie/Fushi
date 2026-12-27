@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:fushi/src/utils/components/shelf_cover_material.dart';
@@ -15,6 +16,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:fushi/src/media/novel/online/lnreader_background_download.dart';
 import 'package:fushi/src/media/novel/online/lnreader_book_download.dart';
+import 'package:fushi/src/media/novel/online/lnreader_download_resume.dart';
 import 'package:fushi/src/media/novel/online/lnreader_cloudflare_action.dart';
 import 'package:fushi/src/media/novel/online/lnreader_manager.dart';
 import 'package:fushi/src/media/novel/online/lnreader_models.dart';
@@ -193,6 +195,7 @@ class _LnReaderNovelDetailPageState
         manager: widget.manager,
         database: appModel.database,
         httpClientFactory: createAppHttpClient,
+        resumeDirectory: widget.manager.rootDirectory,
       ),
     );
   }
@@ -360,7 +363,32 @@ class _LnReaderNovelDetailPageState
       range.start.round(),
       range.end.round() + 1,
     );
+    await _startDownload(selected);
+  }
+
+  /// 启动后台下载（逐章落盘断点，取消 / 失败后下次自动续传）。
+  Future<void> _startDownload(List<LnReaderChapter> selected) async {
+    final LnReaderNovel? novel = _novel;
+    if (novel == null || selected.isEmpty) return;
     final AppModel appModel = ref.read(appProvider);
+    final Directory resumeDir = LnReaderDownloadResume.dirFor(
+      widget.manager.rootDirectory,
+      widget.plugin.id,
+      novel.path,
+    );
+    final LnReaderResumeInfo? saved = await LnReaderDownloadResume.read(
+      resumeDir,
+    );
+    if (saved != null &&
+        saved.matches(widget.plugin.id, novel.path, selected)) {
+      final int cached = await LnReaderDownloadResume.cachedCount(resumeDir);
+      if (cached > 0 && mounted) {
+        FushiToast.show(
+          msg: '已缓存 $cached 章，将从断点继续下载',
+          severity: ToastSeverity.info,
+        );
+      }
+    }
     // 下载在全局后台队列里跑，不弹 barrierDismissible:false 的进度框：选完章节
     // 范围就能退出页面继续干别的，重复书名确认框也由全局 navigatorKey 弹出。
     LnReaderBackgroundDownload.instance.start(
@@ -369,6 +397,7 @@ class _LnReaderNovelDetailPageState
         manager: widget.manager,
         database: appModel.database,
         httpClientFactory: createAppHttpClient,
+        resumeDirectory: widget.manager.rootDirectory,
       ),
       plugin: widget.plugin,
       novel: novel,
@@ -394,6 +423,25 @@ class _LnReaderNovelDetailPageState
       body: Column(
         children: <Widget>[
           const LnReaderDownloadProgressBanner(),
+          if (novel != null)
+            LnReaderResumeStatusBanner(
+              manager: widget.manager,
+              plugin: widget.plugin,
+              novel: novel,
+              onResume: (int cached, List<String> paths) {
+                final Map<String, LnReaderChapter> byPath =
+                    <String, LnReaderChapter>{
+                      for (final LnReaderChapter c in novel.chapters) c.path: c,
+                    };
+                final List<LnReaderChapter> selected = <LnReaderChapter>[
+                  for (final String path in paths)
+                    if (byPath.containsKey(path)) byPath[path]!,
+                ];
+                if (selected.length == paths.length) {
+                  unawaited(_startDownload(selected));
+                }
+              },
+            ),
           Expanded(child: _buildBody(context)),
         ],
       ),
