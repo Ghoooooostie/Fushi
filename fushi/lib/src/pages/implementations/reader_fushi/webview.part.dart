@@ -1448,6 +1448,14 @@ install: function(C) {
       hasStart = false;
       return;
     }
+    // 译文块的长按重译 / 双击强调已消费本次手势：不再查词、翻页或唤栏。
+    if (window.__fushiTranslationGestureActive) {
+      if (_fushiFollowActive) _fushiFollowCancel();
+      clearImageLongPressTimer();
+      imageLongPressConsumed = false;
+      hasStart = false;
+      return;
+    }
     clearImageLongPressTimer();
     if (imageLongPressConsumed) {
       if (_fushiFollowActive) _fushiFollowCancel();
@@ -2993,6 +3001,20 @@ updateLive: function(patch) {
           callback: (args) async {
             if (args.isEmpty) return;
             await _showReaderImageActions(args[0] as String);
+          },
+        );
+
+        // 段落对照译文：长按译文块「换一个翻译」（绕过缓存重新翻译，替换该段译文）。
+        // args[0] = 译文块对应的段落 id，args[1] = 源段落归一化正文。
+        controller.addJavaScriptHandler(
+          handlerName: 'onTranslationLongPress',
+          callback: (List<dynamic> args) {
+            if (args.length < 2) return;
+            final String targetId = args[0]?.toString() ?? '';
+            final String sourceKey = args[1]?.toString() ?? '';
+            if (sourceKey.isEmpty) return;
+            _focusOwnership.reclaim(FocusReclaimCause.gesture);
+            unawaited(_translation?.retranslateBlock(targetId, sourceKey));
           },
         );
 

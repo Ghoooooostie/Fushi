@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fushi/src/reader/reader_translation_scripts.dart';
 
@@ -28,5 +30,38 @@ void main() {
     final fnBody = js.substring(fnStart, gateIdx);
     expect(fnBody, isNot(contains('hasOwnText(el)')),
         reason: 'collectVisibleTargets 内不应以 hasOwnText(el) 跳过候选');
+  });
+
+  test('译文块不参与查词 / 拖选，且自带长按重译与双击强调', () {
+    const js = kTranslationJs;
+    final String selectionJs = File(
+      'lib/src/reader/reader_selection_scripts.dart',
+    ).readAsStringSync();
+
+    // 1) 查词与长按拖选都必须绕开译文块。
+    expect(selectionJs, contains("hitEl.closest('.fushi-reader-translation')"));
+    expect(selectionJs, contains('.fushi-reader-translation'));
+    expect(
+      selectionJs,
+      contains(
+        '[data-fushi-sel-handle], .fushi-reader-translation',
+      ),
+      reason: '长按拖选的排除选择器应包含译文块',
+    );
+
+    // 2) 译文块手势：长按回传源正文，双击切强调态。
+    expect(js, contains("'onTranslationLongPress'"));
+    expect(js, contains('block.classList.toggle(EMPHASIS_CLASS)'));
+    expect(js, contains('color: inherit;'));
+    expect(js, contains('opacity: 1;'));
+    expect(js, contains('hookGestures();'));
+
+    // 3) 重译替换入口必须允许覆盖已回填译文并同步本地缓存。
+    expect(js, contains('replaceTranslationByText: function(key, text)'));
+    expect(js, contains('cacheMap[key] = text;'));
+    expect(
+      ReaderTranslationScripts.replaceTranslationByTextInvocation('原文', '新译'),
+      contains('replaceTranslationByText("原文", "新译")'),
+    );
   });
 }

@@ -121,7 +121,7 @@ class ReaderSelectionScripts {
   function lpsAllowed(target, x, y) {
     var el = target || document.elementFromPoint(x, y);
     if (el && el.closest &&
-        el.closest('a[href], img, .block-img-wrapper, input, textarea, select, button, [contenteditable="true"], [data-fushi-clk], #fushi-caret-ring, [data-fushi-sel-handle]')) {
+        el.closest('a[href], img, .block-img-wrapper, input, textarea, select, button, [contenteditable="true"], [data-fushi-clk], #fushi-caret-ring, [data-fushi-sel-handle], .fushi-reader-translation')) {
       return false;
     }
     return !!(window.fushiSelection && window.fushiSelection.getSelectableCharacterAtPoint &&
@@ -3115,6 +3115,14 @@ window.fushiSelection = {
     return ruby;
   },
   selectText: function(x, y, maxLength, fromHover) {
+    // 整段对照译文不是原文：点/悬停/拖选译文都不查词，也不当作点空白
+    // （否则点译文会收放控制栏）；译文块自己的长按重译 / 双击强调由
+    // window.fushiTranslation 接管。
+    var hitEl = document.elementFromPoint(x, y);
+    if (hitEl && hitEl.closest && hitEl.closest('.fushi-reader-translation')) {
+      this.clearSelection();
+      return null;
+    }
     if (document.elementFromPoint(x, y)?.closest('a')) {
       return null;
     }

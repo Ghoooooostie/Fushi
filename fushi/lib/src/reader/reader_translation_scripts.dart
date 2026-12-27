@@ -34,12 +34,14 @@ if (!window.fushiTranslation) {
     var FOR_ATTR = 'data-fushi-translation-for';
     var BLOCK_CLASS = 'fushi-reader-translation';
     var HIDDEN_CLASS = 'fushi-translation-hidden';
+    var EMPHASIS_CLASS = 'fushi-translation-emphasized';
     var STYLE_ID = 'fushi-translation-style';
     var seq = 0;
     // 已落盘的译文缓存：一次注入 WebView，滚动时由页面本地即时回填，
     // 不再每屏都等 Dart 350ms 防抖 + 跨桥往返（用户读得比回填快）。
     var cacheMap = Object.create(null);
     var scrollHooked = false;
+    var gesturesHooked = false;
     var pendingCandidates = null;
     var pendingCursor = 0;
 
@@ -71,7 +73,13 @@ if (!window.fushiTranslation) {
         '  padding-left: 0;',
         '  padding-right: 0.6em;',
         '}',
-        'body.' + HIDDEN_CLASS + ' .' + BLOCK_CLASS + ' { display: none !important; }'
+        'body.' + HIDDEN_CLASS + ' .' + BLOCK_CLASS + ' { display: none !important; }',
+        // 双击译文块后的强调态：与原文同色、100% 不透明，完整显示（不再受全局
+        // translationOpacity / translationColor 影响）。只挂在用户双击的那一段上。
+        '.' + BLOCK_CLASS + '.' + EMPHASIS_CLASS + ' {',
+        '  color: inherit;',
+        '  opacity: 1;',
+        '}'
       ].join('\n');
       document.head.appendChild(el);
     }
@@ -151,18 +159,22 @@ if (!window.fushiTranslation) {
     }
 
     // 回填译文的单一实现：插源段落的下一个兄弟，绝不改源节点的 textContent。
+    // 重译时保留用户此前双击设定的强调态，避免「换一个翻译」把强调态清掉。
     function applyTranslationToElement(el, id, text) {
       if (!el || !el.parentNode) return false; // 段落已被重排 / 换章带走
+      var emphasized = false;
       var blocks = el.parentNode.children;
       for (var i = 0; i < blocks.length; i++) {
         var b = blocks[i];
         if (b.getAttribute(FOR_ATTR) === id) {
+          emphasized = b.classList.contains(EMPHASIS_CLASS);
           b.parentNode.removeChild(b);
           break;
         }
       }
       var block = document.createElement('div');
       block.className = BLOCK_CLASS;
+      if (emphasized) block.classList.add(EMPHASIS_CLASS);
       block.setAttribute(FOR_ATTR, id);
       block.textContent = text;
       if (el.nextSibling) {
@@ -243,6 +255,127 @@ if (!window.fushiTranslation) {
       document.addEventListener('scroll', onScroll, { passive: true, capture: true });
     }
 
+    // ── 译文块专属手势（长按重译 / 双击强调） ─────────────────────────
+    // 译文是源段落的兄弟节点，不属于原文：查词链路（fushiSelection / 拖选）
+    // 必须完全绕开它，避免「点译文弹查词框」。这里再给译文块挂上自己的两条手势。
+    var LONG_PRESS_MS = 450;
+    var LONG_PRESS_SLOP = 12;
+
+    function translationBlockAt(x, y) {
+      var el = document.elementFromPoint(x, y);
+      return el && el.closest ? el.closest('.' + BLOCK_CLASS) : null;
+    }
+
+    // 用译文块反查源段落的归一化正文（与 Dart 侧 cacheKeyFor 同口径）。
+    // 重译必须送原文，绝不能把译文当输入再译一遍。
+    function sourceOfBlock(block) {
+      if (!block) return null;
+      var id = block.getAttribute(FOR_ATTR);
+      if (!id) return null;
+      var src = document.querySelector('[' + ID_ATTR + '="' + id + '"]');
+      if (!src) return null;
+      var key = (src.textContent || '').trim().replace(/\s+/g, ' ');
+      return key.length >= 2 ? { id: id, key: key } : null;
+    }
+
+    function hookGestures() {
+      if (gesturesHooked) return;
+      gesturesHooked = true;
+      var lpTimer = null;
+      var lpStartX = 0, lpStartY = 0;
+      var lpBlock = null;
+      var lpFired = false;
+
+      function cancelLp() {
+        if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+        lpBlock = null;
+        lpFired = false;
+      }
+
+      function armLongPress(block, x, y) {
+        cancelLp();
+        if (!block) return;
+        lpBlock = block;
+        lpStartX = x;
+        lpStartY = y;
+        lpTimer = setTimeout(function() {
+          lpTimer = null;
+          var info = sourceOfBlock(lpBlock);
+          lpBlock = null;
+          if (!info) return;
+          // 长按已消费这次手势：紧随其后的 touchend / pointerup 不得再触发查词或翻页。
+          lpFired = true;
+          window.__fushiTranslationGestureActive = true;
+          if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
+            window.flutter_inappwebview.callHandler(
+              'onTranslationLongPress', info.id, info.key);
+          }
+        }, LONG_PRESS_MS);
+      }
+
+      function moveTooFar(x, y) {
+        var dx = x - lpStartX;
+        var dy = y - lpStartY;
+        return dx * dx + dy * dy > LONG_PRESS_SLOP * LONG_PRESS_SLOP;
+      }
+
+      document.addEventListener('touchstart', function(e) {
+        window.__fushiTranslationGestureActive = false;
+        cancelLp();
+        if (!e.touches || e.touches.length !== 1) return;
+        var t = e.touches[0];
+        armLongPress(translationBlockAt(t.clientX, t.clientY), t.clientX, t.clientY);
+      }, { passive: true, capture: true });
+
+      document.addEventListener('touchmove', function(e) {
+        if (lpFired) {
+          // 长按触发后不再让这一指滚屏，避免松手前页面跑掉。
+          if (e.cancelable) e.preventDefault();
+          return;
+        }
+        if (!lpTimer || !e.touches || !e.touches.length) return;
+        var t = e.touches[0];
+        if (moveTooFar(t.clientX, t.clientY)) cancelLp();
+      }, { passive: false, capture: true });
+
+      document.addEventListener('touchend', function() {
+        cancelLp();
+        // 保留 __fushiTranslationGestureActive 直到下一次 touchstart，
+        // 让兼容 pointerup / _gestureEnd 也能看到并退出。
+      }, { passive: true, capture: true });
+
+      document.addEventListener('touchcancel', function() {
+        cancelLp();
+      }, { passive: true, capture: true });
+
+      document.addEventListener('mousedown', function(e) {
+        window.__fushiTranslationGestureActive = false;
+        if (e.button !== 0) return;
+        armLongPress(translationBlockAt(e.clientX, e.clientY), e.clientX, e.clientY);
+      }, { passive: true, capture: true });
+
+      document.addEventListener('mousemove', function(e) {
+        if (!lpTimer) return;
+        if (moveTooFar(e.clientX, e.clientY)) cancelLp();
+      }, { passive: true, capture: true });
+
+      document.addEventListener('mouseup', function() {
+        cancelLp();
+      }, { passive: true, capture: true });
+
+      // 双击译文块：切换「与原文同色 + 100% 不透明」的强调态。
+      // capture + stopImmediatePropagation 抢在双击清原生选区的监听器之前，
+      // 不触发查词、不产生框选。
+      document.addEventListener('dblclick', function(e) {
+        var block = translationBlockAt(e.clientX, e.clientY);
+        if (!block) return;
+        if (e.cancelable) e.preventDefault();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        block.classList.toggle(EMPHASIS_CLASS);
+        window.__fushiTranslationGestureActive = true;
+      }, { passive: false, capture: true });
+    }
+
     return {
       // install(C)：per-nav 参数入口。C 取 __fushiReaderConfig（同 origin）。
       applyConfig: function(C) {
@@ -265,6 +398,7 @@ if (!window.fushiTranslation) {
           document.body.classList.toggle(HIDDEN_CLASS, !visible);
         }
         hookScroll();
+        hookGestures();
         return true;
       },
 
@@ -328,6 +462,22 @@ if (!window.fushiTranslation) {
           var normalized = (el.textContent || '').trim().replace(/\s+/g, ' ');
           if (normalized !== key) continue;
           return applyTranslationToElement(el, ensureId(el), text);
+        }
+        return false;
+      },
+
+      // 长按「换一个翻译」专用：按归一化正文定位**已有译文**的源段落并替换译文块，
+      // 同时更新 WebView 本地缓存，避免滚回时又被旧译文即时回填。
+      replaceTranslationByText: function(key, text) {
+        if (!key || !text) return false;
+        var list = candidates(document.body);
+        for (var i = 0; i < list.length; i++) {
+          var el = list[i];
+          var normalized = (el.textContent || '').trim().replace(/\s+/g, ' ');
+          if (normalized !== key) continue;
+          var ok = applyTranslationToElement(el, ensureId(el), text);
+          if (ok) cacheMap[key] = text;
+          return ok;
         }
         return false;
       },
@@ -464,6 +614,16 @@ class ReaderTranslationScripts {
       '(window.fushiTranslation && '
       'typeof window.fushiTranslation.applyTranslationByText === "function") '
       '? window.fushiTranslation.applyTranslationByText(${_literal(sourceKey)}, '
+      '${_literal(text)}) : false';
+
+  /// 长按重译：替换已经回填的译文块，并同步 WebView 本地缓存。
+  static String replaceTranslationByTextInvocation(
+    String sourceKey,
+    String text,
+  ) =>
+      '(window.fushiTranslation && '
+      'typeof window.fushiTranslation.replaceTranslationByText === "function") '
+      '? window.fushiTranslation.replaceTranslationByText(${_literal(sourceKey)}, '
       '${_literal(text)}) : false';
 
   /// 一次性把 {归一化正文: 译文} 里命中的段落回填到当前文档。

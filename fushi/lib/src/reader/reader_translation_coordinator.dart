@@ -27,16 +27,20 @@ import 'dart:async';
 ///
 /// [prefetch] 标记「后台章节预取」的段落：它们只把译文写进缓存、不回填 DOM，
 /// 优先级低于当前可见段，失败也不进重试冷却池（预取是尽力而为，下次换章重排即可）。
+/// [force] 标记用户主动「换一个翻译」：绕过缓存与失败冷却，强制重新请求引擎，
+/// 成功后覆盖缓存并替换 DOM 上已有的译文块。
 class ReaderTranslationTarget {
   const ReaderTranslationTarget({
     required this.id,
     required this.text,
     this.prefetch = false,
+    this.force = false,
   });
 
   final String id;
   final String text;
   final bool prefetch;
+  final bool force;
 
   @override
   String toString() => 'ReaderTranslationTarget($id)';
@@ -103,13 +107,15 @@ class _FailedEntry {
 
 /// 一次出队的结局。成功带 [translatedText]，失败带 [failureCode]，二者恰有一个非空。
 /// [sourceKey] 是持久化缓存用的归一化原文（仅成功时非空）；[isPrefetch] 标明这是
-/// 后台章节预取段（调度层据此不往 DOM 回填）。
+/// 后台章节预取段（调度层据此不往 DOM 回填）；[force] 标明这是用户主动重译，
+/// 需要替换 DOM 上已有的译文块而不是跳过。
 class ReaderTranslationOutcome {
   ReaderTranslationOutcome.success({
     required this.targetId,
     required this.translatedText,
     this.sourceKey,
     this.isPrefetch = false,
+    this.force = false,
   }) : failureCode = null;
 
   ReaderTranslationOutcome.failure({
@@ -117,6 +123,7 @@ class ReaderTranslationOutcome {
     required this.failureCode,
     this.sourceKey,
     this.isPrefetch = false,
+    this.force = false,
   }) : translatedText = null;
 
   final String targetId;
@@ -124,6 +131,7 @@ class ReaderTranslationOutcome {
   final String? failureCode;
   final String? sourceKey;
   final bool isPrefetch;
+  final bool force;
 
   bool get isSuccess => translatedText != null;
 }
@@ -352,12 +360,15 @@ class ReaderTranslationCoordinator {
         if (!target.prefetch) _promotePrefetch(target.id);
         continue;
       }
-      // 冷却中的段跳过；**已被 [flushRetries] 重排的段要放行** —— 它就靠这次入队
-      // 重新回到队列里（条目留在池里只是为了让累计失败次数跟到下一次尝试）。
-      final _FailedEntry? cooling = _failed[target.id];
-      if (cooling != null && !cooling.requeued) continue;
+      // 主动重译：绕过失败冷却与译文缓存，把旧译文换成引擎重新给的结果。
+      if (target.force) {
+        _failed.remove(target.id);
+      } else {
+        final _FailedEntry? cooling = _failed[target.id];
+        if (cooling != null && !cooling.requeued) continue;
+      }
 
-      final String? cached = peekCache(target.text);
+      final String? cached = target.force ? null : peekCache(target.text);
       if (cached != null) {
         _emit(
           ReaderTranslationOutcome.success(
@@ -591,6 +602,7 @@ class ReaderTranslationCoordinator {
           translatedText: translated,
           sourceKey: key,
           isPrefetch: target.prefetch,
+          force: target.force,
         ),
       );
     } else {

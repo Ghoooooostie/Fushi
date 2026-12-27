@@ -266,6 +266,15 @@ class ReaderTranslationScheduler {
     ),
   );
 
+  /// 长按译文块「换一个翻译」：绕过内存 / WebView / 持久化缓存，重新请求引擎，
+  /// 成功后替换 DOM 上已有的译文块并覆盖缓存。[sourceKey] 是源段落的归一化正文。
+  Future<void> retranslateBlock(String targetId, String sourceKey) async {
+    if (!enabled || sourceKey.trim().isEmpty) return;
+    await _coordinator.enqueue(<ReaderTranslationTarget>[
+      ReaderTranslationTarget(id: targetId, text: sourceKey, force: true),
+    ]);
+  }
+
   Future<void> setVisible(bool visible) =>
       _evaluate(ReaderTranslationScripts.setVisibleInvocation(visible));
 
@@ -429,18 +438,25 @@ class ReaderTranslationScheduler {
     // 阅读器重排版（reloadWithCurrentSettings）会重建 DOM 并重置 seq，
     // 旧 id 会指向另一段，按 id 回填正是「译文和段落对不上」的根因。
     final String? sourceKey = outcome.sourceKey;
-    final String invocation = sourceKey != null && sourceKey.isNotEmpty
-        ? ReaderTranslationScripts.applyTranslationByTextInvocation(
+    final String invocation =
+        outcome.force && sourceKey != null && sourceKey.isNotEmpty
+        ? ReaderTranslationScripts.replaceTranslationByTextInvocation(
             sourceKey,
             translated,
           )
-        : ReaderTranslationScripts.applyTranslationInvocation(
-            outcome.targetId,
-            translated,
-          );
+        : (sourceKey != null && sourceKey.isNotEmpty
+              ? ReaderTranslationScripts.applyTranslationByTextInvocation(
+                  sourceKey,
+                  translated,
+                )
+              : ReaderTranslationScripts.applyTranslationInvocation(
+                  outcome.targetId,
+                  translated,
+                ));
     await _evaluate(invocation);
     // 新译出的段落也并入 WebView 本地缓存，之后滚回这一段同样即时显示。
-    if (sourceKey != null && sourceKey.isNotEmpty) {
+    // 强制重译时 replaceTranslationByText 已同步更新本地缓存，不必再跨桥一次。
+    if (!outcome.force && sourceKey != null && sourceKey.isNotEmpty) {
       await _evaluate(
         ReaderTranslationScripts.mergeCacheInvocation(<String, String>{
           sourceKey: translated,

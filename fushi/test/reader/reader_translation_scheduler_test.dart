@@ -350,6 +350,48 @@ void main() {
       expect(web.callsContaining('applyTranslation'), isEmpty);
     });
   });
+
+  group('长按重译（换一个翻译）', () {
+    test('绕过旧缓存重新请求引擎，替换已有译文块并覆盖持久化缓存', () async {
+      final _FakeWebView web = _FakeWebView();
+      final _FakeEngine engine = _FakeEngine()
+        ..result = '这是换过的译文';
+      final Map<String, String> persisted = <String, String>{};
+      final ReaderTranslationScheduler scheduler = _build(
+        web,
+        engine,
+        cacheLoader: () async => <String, String>{'原文段落': '旧译文'},
+        cacheSaver: (String key, String value) async {
+          persisted[key] = value;
+        },
+      )..enabled = true;
+
+      await scheduler.ensureCacheLoaded();
+      await scheduler.retranslateBlock('ft-1', '原文段落');
+      // 协调层有 800ms 请求节流，首段请求无需等待，但回流是异步的。
+      for (int i = 0; i < 8; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      expect(engine.translated, <String>['原文段落'],
+          reason: '长按重译必须把源段落正文重新送进引擎，而不是吃旧缓存');
+      expect(web.callsContaining('replaceTranslationByText'), hasLength(1),
+          reason: '已有译文块要用 replaceTranslationByText 替换');
+      expect(web.calls.last, contains('这是换过的译文'));
+      expect(persisted['原文段落'], '这是换过的译文');
+    });
+
+    test('翻译关闭时不发请求', () async {
+      final _FakeWebView web = _FakeWebView();
+      final _FakeEngine engine = _FakeEngine();
+      final ReaderTranslationScheduler scheduler = _build(web, engine)
+        ..enabled = false;
+
+      await scheduler.retranslateBlock('ft-1', '原文段落');
+      expect(engine.attempts, 0);
+      expect(web.calls, isEmpty);
+    });
+  });
 }
 
 /// 走**真实的** [TranslationClient] 路由，只把引擎换成假的：这样连「没装配的引擎 →
